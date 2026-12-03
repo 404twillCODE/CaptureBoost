@@ -3,7 +3,8 @@
 Live capture card viewer with NVIDIA RTX Video Super Resolution (AI upscaling) and
 NVIDIA Video Frame Generation, through NVIDIA's `nvidia-vfx` package (Video Effects SDK).
 
-**Status: untested.** The app has not been run against a GPU or a capture card yet.
+**Status:** setup, self-test and live capture work on an RTX 5080 with an Elgato 4K S
+(1080p60 in, 1440p about 118-120 fps out). Other cards and GPUs are untested.
 Run the self-test first.
 
 ## Requirements
@@ -20,7 +21,10 @@ Run the self-test first.
    warn: choose **More info > Run anyway** if you trust where you got it.
 2. Run it and type `y` to let it download its components (one time, several GB).
 3. Click **Self-test**. Both effects should say OK.
-4. Pick your capture device, mode and audio, then **Start**. F11 is fullscreen, Esc quits.
+4. Pick your capture device and mode, then **Start**. The settings window stays open and
+   changes apply while you watch.
+5. Fullscreen: the **Fullscreen** button, double-click the video, or press F / F11. Esc leaves
+   fullscreen. F1 brings the settings back. **Performance** shows frame rates and delays.
 
 Close OBS or anything else that is using the capture card.
 
