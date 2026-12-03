@@ -614,28 +614,31 @@ impl App {
     }
 
     fn preset_settings(&mut self, ui: &mut egui::Ui) {
-        let Some(engine) = &self.engine else { return };
-        let screen = engine.shared.screen.load(Relaxed);
-        let source = engine.shared.stats.lock().unwrap().source.1;
-        if screen == 0 || source == 0 {
-            return;
-        }
-        heading(ui, "Recommended for your screen");
-        caption(ui, &format!("{screen}p screen, {source}p capture"));
-        ui.horizontal(|ui| {
-            if ui.button("Smooth").on_hover_text("Upscaling to your screen with 2x frame generation").clicked() {
-                preset(&mut self.settings, screen, source, true);
-            }
-            if ui.button("Lowest delay").on_hover_text("Upscaling only, no frame generation").clicked() {
-                preset(&mut self.settings, screen, source, false);
+        heading(ui, "Frame rate");
+        caption(ui, "What your game runs at, and what you want to see");
+        let s = &mut self.settings;
+        ui.horizontal_wrapped(|ui| {
+            for (label, thirty, multiplier) in
+                [("30 → 60", true, 2), ("30 → 120", true, 4), ("60 → 120", false, 2), ("Lowest delay", false, 1)]
+            {
+                let chosen = s.game_30 == thirty && s.multiplier == multiplier;
+                if ui.selectable_label(chosen, label).clicked() {
+                    preset(s, thirty, multiplier);
+                }
             }
         });
+        switch(ui, "Game runs at 30 fps (drop repeated frames)", &mut s.game_30);
     }
 
     fn picture_settings(&mut self, ui: &mut egui::Ui) {
         let source = self.engine.as_ref().map(|e| e.shared.stats.lock().unwrap().source).unwrap_or_default();
+        let self_screen = self.engine.as_ref().map_or(0, |e| e.shared.screen.load(Relaxed));
         let s = &mut self.settings;
-        heading(ui, "AI upscaling (RTX Video Super Resolution)");
+        heading(ui, "AI upscaling (optional)");
+        let screen = self_screen;
+        if screen > 0 && source.1 > 0 && fill_screen(screen, source.1) > 0 && ui.button("Fill my screen").clicked() {
+            s.scale = fill_screen(screen, source.1);
+        }
         let names: Vec<&str> = SCALES.iter().map(|x| x.1).collect();
         segmented(ui, "scale", &names, &mut s.scale);
         if source.0 > 0 {

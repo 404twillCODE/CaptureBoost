@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>CaptureBoost: capture card viewer with RTX upscaling and frame generation</title>
-<meta name="description" content="A small, simple Windows viewer for capture cards with NVIDIA RTX Video Super Resolution and frame generation, written in Rust.">
+<title>CaptureBoost: play 30 fps console games at 60 or 120 fps through your capture card</title>
+<meta name="description" content="A small Windows viewer for capture cards that uses RTX frame generation to show 30 or 60 fps console games at up to 120 fps. Optional AI upscaling.">
 <meta property="og:title" content="CaptureBoost">
-<meta property="og:description" content="Your capture card, upscaled and smoothed on your RTX GPU.">
+<meta property="og:description" content="30 fps console games, shown at 60 or 120 fps on your RTX PC.">
 <meta property="og:image" content="https://404twillcode.github.io/CaptureBoost/img/watch.png">
 <style>
 :root{--bg:#08090c;--card:#0f1117;--raised:#212530;--line:#2c313e;--text:#ebeef5;--muted:#8f96a6;--accent:#84cc16}
@@ -37,7 +37,7 @@ h2{font-size:30px;letter-spacing:-.015em;margin-bottom:8px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;transition:border-color .2s,transform .2s}
 .grid .card:hover{border-color:var(--accent);transform:translateY(-3px)}
 .card h3{font-size:16px;margin-bottom:5px}.card p{color:var(--muted);font-size:14.5px}
-.tabs{display:inline-flex;background:var(--raised);border-radius:11px;padding:4px;margin:0 12px 14px 0;flex-wrap:wrap}
+.tabs{display:inline-flex;vertical-align:top;background:var(--raised);border-radius:11px;padding:4px;margin:0 12px 14px 0;flex-wrap:wrap}
 .tabs button{border:0;background:none;color:var(--muted);font:inherit;font-size:14px;padding:7px 18px;border-radius:8px;cursor:pointer;transition:.18s}
 .tabs button.on{background:var(--accent);color:#0c1404;font-weight:600}
 .result{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px}
@@ -74,9 +74,9 @@ footer{margin-top:80px;border-top:1px solid var(--line);padding:30px 0 50px;colo
 
 <div class="wrap">
 <header>
-<h1>Your capture card,<br><span>sharper and smoother.</span></h1>
-<p class="lead">One small Windows app that shows your capture card live, upscaled and frame-generated on your RTX GPU. Change anything while you watch.</p>
-<a class="btn primary" href="https://github.com/404twillCODE/CaptureBoost/releases">Download for Windows</a>
+<h1>30 fps on your console.<br><span>60 or 120 on your screen.</span></h1>
+<p class="lead">Play through your capture card with RTX frame generation, for Xbox and PlayStation games that run at 30 or 60 fps. AI upscaling is there if your picture needs it.</p>
+<a class="btn primary" href="https://github.com/404twillCODE/CaptureBoost/releases/latest/download/CaptureBoost.exe">Download for Windows</a>
 <a class="btn ghost" href="https://github.com/404twillCODE/CaptureBoost">View the source</a>
 <p class="note">Free · written in Rust · no Python, no installer · RTX GPU required</p>
 </header>
@@ -87,9 +87,10 @@ footer{margin-top:80px;border-top:1px solid var(--line);padding:30px 0 50px;colo
 <h2>Everything while the video keeps playing</h2>
 <p class="sub">The picture fills the window. Controls fade away until you move the mouse.</p>
 <div class="grid">
-<div class="card"><h3>RTX Video Super Resolution</h3><p>AI upscaling from 1.33x to 4x, up to 4K output, in four quality levels. Denoise or sharpen at native resolution.</p></div>
 <div class="card"><h3>Frame generation</h3><p>2x, 3x or 4x with NVIDIA Video Frame Generation on RTX 40 and 50 series.</p></div>
-<div class="card"><h3>One-click presets</h3><p>Reads your screen and capture resolution, then offers Smooth or Lowest delay.</p></div>
+<div class="card"><h3>Made for 30 fps games</h3><p>Consoles send each 30 fps frame twice. CaptureBoost drops the repeats so new frames are generated between real ones.</p></div>
+<div class="card"><h3>One-click presets</h3><p>30 → 60, 30 → 120, 60 → 120, or lowest delay.</p></div>
+<div class="card"><h3>Optional AI upscaling</h3><p>RTX Video Super Resolution up to 4K, for capture cards whose picture looks soft. Off unless you want it.</p></div>
 <div class="card"><h3>Live compare</h3><p>Drag a line across the picture to see the original against the enhanced image.</p></div>
 <div class="card"><h3>Performance overlay</h3><p>Frame rates, AI time, delay and skipped frames, with live graphs.</p></div>
 <div class="card"><h3>Sound that stays in sync</h3><p>Finds the card's sound input and delays it to match the picture. Volume, mute and manual offset.</p></div>
@@ -109,26 +110,26 @@ footer{margin-top:80px;border-top:1px solid var(--line);padding:30px 0 50px;colo
 </section>
 
 <section id="settings" class="reveal">
-<h2>Best settings for your setup</h2>
-<p class="sub">Pick your screen and what matters most. These assume a 1080p60 capture, the usual console setup.</p>
-<div class="tabs" id="screen"><button data-v="1080" class="on">1080p screen</button><button data-v="1440">1440p screen</button><button data-v="2160">4K screen</button></div>
-<div class="tabs" id="goal"><button data-v="smooth" class="on">Smooth</button><button data-v="fast">Lowest delay</button></div>
+<h2>Pick your frame rate</h2>
+<p class="sub">What does the game run at, and what do you want to see? These use a 1080p capture with <b>upscaling off</b>.</p>
+<div class="tabs" id="game"><button data-v="30" class="on">30 fps game</button><button data-v="60">60 fps game</button></div>
+<div class="tabs" id="goal"><button data-v="a" class="on">Smoothest</button><button data-v="b">Smooth</button><button data-v="c">Lowest delay</button></div>
 <div class="card"><div class="result">
-<div class="stat"><small>Upscaling</small><strong id="up"></strong></div>
-<div class="stat"><small>Quality</small><strong id="q"></strong></div>
+<div class="stat"><small>Press</small><strong id="pre"></strong></div>
 <div class="stat"><small>Frame generation</small><strong id="fg"></strong></div>
-<div class="stat"><small>Output</small><strong id="fps"></strong></div>
+<div class="stat"><small>On screen</small><strong id="fps"></strong></div>
 <div class="stat"><small>Delay in the PC</small><strong id="ms"></strong></div>
 </div>
-<p class="note">Delay measured on an RTX 5080 with an Elgato 4K S. A slower GPU will be higher; try the next step down.</p></div>
-<p class="note"><b>Console outputs 120 Hz?</b> Choose the 1080p @ 120 capture mode with frame generation off. On the test PC, 1440p output ran at 120 fps with 15 ms.</p>
-<p class="note"><b>Capture card:</b> use an uncompressed mode (NV12 or YUY2, not MJPG) and a USB 3 port.</p>
-<p class="note"><b>Capture at 1080p unless you need more.</b> Larger captures take longer to prepare. Measured on the same PC: 1440p60 capture on a 1440p screen gave 16 ms without frame generation and 25 ms with 2x. 4K60 capture gave 26 ms without it, and with 2x it could not hold 60 fps (53 ms).</p>
+<p class="note">Delay measured on an RTX 5080 with an Elgato 4K S. 120 fps needs a 120 Hz or faster monitor. The 30 fps rows have not yet been verified during actual gameplay.</p></div>
+<p class="note"><b>Frame generation makes motion smoother, not the controls faster.</b> A 30 fps game still reacts at 30 fps, and generating frames adds some delay.</p>
+<h2 style="margin-top:34px">Want a sharper picture too?</h2>
+<p class="sub">Upscaling is optional. With a 60 fps source, 1440p screens measured 16 ms (upscaling only) or 23 ms (with 2x). 4K screens measured about 19 ms or 26 ms.</p>
+<p class="note">Use an uncompressed capture mode (NV12 or YUY2, not MJPG) on a USB 3 port, and capture at 1080p unless you need more: 4K60 capture with frame generation could not hold 60 fps on the test PC.</p>
 </section>
 
 <section id="delay" class="reveal">
 <h2>Where the delay goes</h2>
-<p class="sub">From the app receiving a frame to the app drawing it. 1080p60 capture, 1440p screen, RTX 5080.</p>
+<p class="sub">From the app receiving a frame to the app drawing it. 1080p60 capture, upscaling off unless named, RTX 5080.</p>
 <div class="card" id="bars"></div>
 <p class="note">This is not console-to-screen delay: the card's own delay, Windows' format conversion before the app gets the frame, screen refresh and monitor response come on top. To compare apps fairly, film the console's screen and the app side by side in slow motion. Numbers shown by different apps often measure different things.</p>
 </section>
@@ -138,8 +139,8 @@ footer{margin-top:80px;border-top:1px solid var(--line);padding:30px 0 50px;colo
 <p class="sub">A short, direct path in a single Rust program.</p>
 <div class="flow">
 <div><b>1. Capture</b>Windows Media Foundation reads the card.</div>
-<div><b>2. Upscale</b>RTX Video Super Resolution on the GPU.</div>
-<div><b>3. Generate</b>New frames between the real ones.</div>
+<div><b>2. Drop repeats</b>For 30 fps games, only new frames go on.</div>
+<div><b>3. Generate</b>New frames between the real ones, after upscaling if it is on.</div>
 <div><b>4. Pace</b>Each frame is released on time, as soon as it is ready.</div>
 <div><b>5. Draw</b>OpenGL, with the interface on top.</div>
 </div>
@@ -149,10 +150,10 @@ footer{margin-top:80px;border-top:1px solid var(--line);padding:30px 0 50px;colo
 <section id="install" class="reveal">
 <h2>Install in a minute or so</h2>
 <div class="card"><ol>
-<li>Download <b>CaptureBoost.exe</b> (version 0.3.0 or newer) from <a href="https://github.com/404twillCODE/CaptureBoost/releases">Releases</a>. It is unsigned, so SmartScreen may warn you: <b>More info → Run anyway</b> if you trust the source.</li>
+<li><a href="https://github.com/404twillCODE/CaptureBoost/releases/latest/download/CaptureBoost.exe">Download <b>CaptureBoost.exe</b></a> and run it. It is unsigned, so SmartScreen may warn you: <b>More info → Run anyway</b> if you trust the source.</li>
 <li>Press <b>Download and start</b>. It fetches NVIDIA's runtime (about 420 MB) from NVIDIA, once.</li>
 <li>Close OBS or anything else using the card.</li>
-<li>Open Settings, pick your card, then press <b>Smooth</b> or <b>Lowest delay</b>.</li>
+<li>Open Settings, pick your card, then choose a frame rate such as <b>30 → 120</b>.</li>
 </ol></div>
 <div class="grid" style="margin-top:14px">
 <div class="card"><h3>You need</h3><p>Windows 10 or 11 (64-bit)<br>NVIDIA RTX GPU (40 or 50 series for frame generation)<br>A recent NVIDIA driver (570.65 or newer)<br>A capture card Windows sees as a camera</p></div>
@@ -175,16 +176,15 @@ footer{margin-top:80px;border-top:1px solid var(--line);padding:30px 0 50px;colo
 </div>
 <script>
 const P={
-"1080smooth":["Off","–","2x","120 fps","20 ms"],"1080fast":["Off","–","Off","60 fps","11 ms"],
-"1440smooth":["1.33x","High","2x","120 fps","23 ms"],"1440fast":["1.33x","High","Off","60 fps","16 ms"],
-"2160smooth":["2x","Medium","2x","120 fps","26 ms"],"2160fast":["2x","Medium","Off","60 fps","about 19 ms"]};
-const pick={screen:"1080",goal:"smooth"};
-function show(){const v=P[pick.screen+pick.goal];["up","q","fg","fps","ms"].forEach((id,i)=>document.getElementById(id).textContent=v[i])}
+"30a":["30 → 120","4x","120 fps","about 33 ms"],"30b":["30 → 60","2x","60 fps","about 40 ms"],"30c":["Lowest delay + 30 fps switch","Off","30 fps","about 22 ms"],
+"60a":["60 → 120","2x","120 fps","20 ms"],"60b":["60 → 120","2x","120 fps","20 ms"],"60c":["Lowest delay","Off","60 fps","11 ms"]};
+const pick={game:"30",goal:"a"};
+function show(){const v=P[pick.game+pick.goal];["pre","fg","fps","ms"].forEach((id,i)=>document.getElementById(id).textContent=v[i])}
 for(const id in pick)document.getElementById(id).onclick=e=>{const b=e.target.closest("button");if(!b)return;pick[id]=b.dataset.v;[...b.parentNode.children].forEach(x=>x.classList.toggle("on",x===b));show()};
 show();
 const bars=document.getElementById("bars");
-[["Upscaling + 2x frame generation",22.5],["Upscaling only",16.3],["Frame generation only (1080p screen)",19.8],["No AI (1080p screen)",11.1],["Upscaling only, 120 fps capture",15.1]].forEach(([n,v])=>{
-bars.insertAdjacentHTML("beforeend",`<div class="bar"><span>${n}</span><div><i data-w="${v/25*100}"></i></div><em>${v} ms</em></div>`)});
+[["60 fps game, no AI",11.1],["60 fps game, 2x",19.8],["30 fps game, 4x",33],["30 fps game, 2x",40],["60 fps, upscaling to 1440p only",16.3],["60 fps, upscaling to 1440p + 2x",22.5]].forEach(([n,v])=>{
+bars.insertAdjacentHTML("beforeend",`<div class="bar"><span>${n}</span><div><i data-w="${v/45*100}"></i></div><em>${v} ms</em></div>`)});
 const seen=new IntersectionObserver(es=>es.forEach(e=>{if(!e.isIntersecting)return;e.target.classList.add("in");e.target.querySelectorAll("i[data-w]").forEach(i=>i.style.width=i.dataset.w+"%");seen.unobserve(e.target)}),{threshold:.08});
 document.querySelectorAll(".reveal").forEach(s=>seen.observe(s));
 </script>

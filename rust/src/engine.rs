@@ -301,11 +301,15 @@ fn capture_thread(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
         };
         let clock = std::cell::RefCell::new(SourceClock::new(1.0 / 60.0));
         let mut first = true;
+        let signal = std::cell::Cell::new(1.0 / 60.0);
+        let mut repeats = Repeats::default();
+        let mut halved = false;
         let listed = |modes: &[capture::Mode]| {
             log::info!("capture modes: {}", modes.iter().map(|m| m.label.as_str()).collect::<Vec<_>>().join(", "));
             let used = modes.iter().find(|m| m.label == mode).or_else(|| capture::preferred(modes));
             if let Some(m) = used {
-                clock.borrow_mut().period = 1.0 / m.fps.max(1.0);
+                signal.set(1.0 / m.fps.max(1.0));
+                clock.borrow_mut().period = signal.get();
             }
             *shared.modes.lock().unwrap() =
                 (modes.iter().map(|m| m.label.clone()).collect(), used.map(|m| m.label.clone()).unwrap_or_default());
@@ -314,6 +318,17 @@ fn capture_thread(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
         let result = capture::run(&device, &mode, listed, stopped, |rgba, width, height, arrived| {
             if std::mem::take(&mut first) {
                 set(String::new());
+            }
+            let thirty = shared.settings.lock().unwrap().game_30;
+            // How many signal frames make one 30 fps game frame.
+            let every = if thirty { (1.0 / signal.get() / 30.0).round().max(1.0) } else { 1.0 };
+            if (every > 1.0) != halved {
+                halved = every > 1.0;
+                *clock.borrow_mut() = SourceClock::new(signal.get() * every);
+            }
+            let time = shared.now();
+            if every > 1.0 && !repeats.is_new(&rgba, time, signal.get() * every / 2.0) {
+                return;
             }
             shared.publish(Picture::new(rgba, width, height), &mut clock.borrow_mut(), arrived);
         });

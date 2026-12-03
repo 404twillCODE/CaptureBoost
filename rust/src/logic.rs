@@ -31,6 +31,8 @@ pub struct Settings {
     pub mute: bool,
     pub show_stats: bool,
     pub check_updates: bool,
+    /// The game renders at 30 fps inside a faster signal, so repeats are dropped.
+    pub game_30: bool,
 }
 
 impl Default for Settings {
@@ -39,7 +41,7 @@ impl Default for Settings {
             device: String::new(),
             mode: String::new(),
             audio: "auto".into(),
-            scale: 1,
+            scale: 0,
             quality: 2,
             cleanup: 0,
             multiplier: 2,
@@ -53,6 +55,7 @@ impl Default for Settings {
             mute: false,
             show_stats: false,
             check_updates: true,
+            game_30: false,
         }
     }
 }
@@ -106,19 +109,42 @@ pub fn lighter(s: &Settings, w: u32, h: u32) -> Option<(Settings, String)> {
     None
 }
 
-/// Recommended picture settings for a screen height and capture height.
-/// `smooth` adds frame generation; without it the delay is lowest.
-pub fn preset(s: &mut Settings, screen: u32, source: u32, smooth: bool) {
-    // The smallest upscale that fills the screen, within 4K.
-    s.scale = (0..SCALES.len())
-        .find(|&i| source as f32 * SCALES[i].0 >= screen.min(2160) as f32 - 1.0)
-        .unwrap_or(SCALES.len() - 1);
-    // 4K output costs the most, so it gets one quality step less.
-    s.quality = if screen >= 2160 { 1 } else { 2 };
-    s.cleanup = 0;
-    s.multiplier = if smooth { 2 } else { 1 };
+/// Frame rate presets. Upscaling is a separate choice and is left alone.
+pub fn preset(s: &mut Settings, game_30: bool, multiplier: u32) {
+    s.game_30 = game_30;
+    s.multiplier = multiplier;
     s.fg_quality = 1;
     s.fg_first = false;
+}
+
+/// The smallest upscale that fills the screen, within 4K.
+pub fn fill_screen(screen: u32, source: u32) -> usize {
+    (0..SCALES.len())
+        .find(|&i| source as f32 * SCALES[i].0 >= screen.min(2160) as f32 - 1.0)
+        .unwrap_or(SCALES.len() - 1)
+}
+
+/// Decides which frames of a signal are new game frames when the game runs at half its rate.
+#[derive(Default)]
+pub struct Repeats {
+    sample: Vec<u8>,
+    taken: Option<f64>,
+}
+
+impl Repeats {
+    /// `period` is the signal's frame time. A still picture is passed on every second frame.
+    pub fn is_new(&mut self, rgba: &[u8], time: f64, period: f64) -> bool {
+        // Every 97th pixel's green: enough to see motion, cheap enough for 4K.
+        let sample: Vec<u8> = rgba.iter().skip(1).step_by(4 * 97).copied().collect();
+        let since = self.taken.map_or(f64::MAX, |t| time - t);
+        let moved = sample.len() != self.sample.len()
+            || sample.iter().zip(&self.sample).filter(|(a, b)| a.abs_diff(**b) > 6).count() > sample.len() / 2000;
+        let new = (moved && since > 0.5 * period) || since > 1.75 * period;
+        if new {
+            (self.sample, self.taken) = (sample, Some(time));
+        }
+        new
+    }
 }
 
 /// Smooths frame arrival times, which jitter with USB and scheduling. Times are seconds.
@@ -225,14 +251,21 @@ mod tests {
     }
 
     #[test]
-    fn presets_fill_the_screen() {
-        let mut s = Settings::default();
+    fn upscale_fills_the_screen() {
         for (screen, scale) in [(1080, "Off"), (1440, "1.33x"), (2160, "2x")] {
-            preset(&mut s, screen, 1080, true);
-            assert_eq!(SCALES[s.scale].1, scale);
+            assert_eq!(SCALES[fill_screen(screen, 1080)].1, scale);
         }
-        preset(&mut s, 1440, 1440, false);
-        assert_eq!((s.scale, s.multiplier), (0, 1));
+    }
+
+    #[test]
+    fn repeats_are_dropped_and_still_pictures_keep_coming() {
+        let p = 1.0 / 60.0;
+        let mut r = Repeats::default();
+        // A 30 fps game: the picture changes on every second frame.
+        let taken: Vec<usize> = (0..12).filter(|&i| r.is_new(&vec![(i / 2 * 40) as u8; 40_000], i as f64 * p, p)).collect();
+        assert_eq!(taken, vec![0, 2, 4, 6, 8, 10]);
+        let still: Vec<usize> = (12..20).filter(|&i| r.is_new(&vec![200; 40_000], i as f64 * p, p)).collect();
+        assert_eq!(still, vec![12, 14, 16, 18]);
     }
 
     #[test]

@@ -2,11 +2,11 @@
 
 # CaptureBoost
 
-**Your capture card, upscaled and frame-generated on your RTX GPU.**
+**30 fps on your console, 60 or 120 on your screen.**
 
-A small Windows viewer written in Rust. Change anything while you watch.
+A small Windows capture card viewer with RTX frame generation, written in Rust. AI upscaling is optional.
 
-[Website](https://404twillcode.github.io/CaptureBoost/) · [Download](https://github.com/404twillCODE/CaptureBoost/releases) · [Report a problem](https://github.com/404twillCODE/CaptureBoost/issues)
+[Website](https://404twillcode.github.io/CaptureBoost/) · [Download for Windows](https://github.com/404twillCODE/CaptureBoost/releases/latest/download/CaptureBoost.exe) · [Report a problem](https://github.com/404twillCODE/CaptureBoost/issues)
 
 ![CaptureBoost showing its built-in test pattern](docs/img/watch.png)
 
@@ -14,9 +14,10 @@ A small Windows viewer written in Rust. Change anything while you watch.
 
 ## Features
 
-- **AI upscaling** with RTX Video Super Resolution, 1.33x to 4x, up to 4K, plus native-resolution denoise and sharpen
 - **Frame generation** 2x, 3x or 4x (RTX 40 and 50 series)
-- **Presets** for your screen: *Smooth* or *Lowest delay*
+- **Made for 30 fps games:** consoles send each frame twice, so repeats are dropped before generating
+- **Presets:** 30 → 60, 30 → 120, 60 → 120, lowest delay
+- **Optional AI upscaling** with RTX Video Super Resolution up to 4K, plus denoise and sharpen
 - **Live settings**, fullscreen, before/after compare and a performance overlay
 - **Sound passthrough** delayed to match the picture
 - **Automatic step-down** when the GPU can't keep up
@@ -24,29 +25,33 @@ A small Windows viewer written in Rust. Change anything while you watch.
 
 ## Quick start
 
-1. Download `CaptureBoost.exe` (0.3.0 or newer) from [Releases](https://github.com/404twillCODE/CaptureBoost/releases). It is unsigned, so SmartScreen may warn: **More info > Run anyway** if you trust the source.
+1. [Download CaptureBoost.exe](https://github.com/404twillCODE/CaptureBoost/releases/latest/download/CaptureBoost.exe) and run it. It is unsigned, so SmartScreen may warn: **More info > Run anyway** if you trust the source.
 2. Press **Download and start**. NVIDIA's runtime (about 420 MB) is downloaded from NVIDIA once.
 3. Close OBS or anything else using the card.
-4. Open **Settings**, pick your card, then press **Smooth** or **Lowest delay**.
+4. Open **Settings**, pick your card, then choose a frame rate such as **30 → 120**.
 
 Keys: `F` fullscreen, `S` settings, `P` performance, `C` compare, `M` mute, `Esc` back.
 
-## Best settings
+## Frame rate settings
 
-For a 1080p60 capture, measured on an RTX 5080 with an Elgato 4K S:
+1080p capture, **upscaling off**, measured on an RTX 5080 with an Elgato 4K S:
 
-| Screen | Goal | Upscaling | Frame gen | Output | Delay in the PC |
-|---|---|---|---|---|---|
-| 1080p | Smooth | Off | 2x | 120 fps | 20 ms |
-| 1080p | Lowest delay | Off | Off | 60 fps | 11 ms |
-| 1440p | Smooth | 1.33x High | 2x | 120 fps | 23 ms |
-| 1440p | Lowest delay | 1.33x High | Off | 60 fps | 16 ms |
-| 4K | Smooth | 2x Medium | 2x | 120 fps | 26 ms |
-| 4K | Lowest delay | 2x Medium | Off | 60 fps | about 19 ms |
+| Game | Preset | On screen | Delay in the PC |
+|---|---|---|---|
+| 30 fps | 30 → 120 | 120 fps | about 33 ms |
+| 30 fps | 30 → 60 | 60 fps | about 40 ms |
+| 60 fps | 60 → 120 | 120 fps | 20 ms |
+| 60 fps | Lowest delay | 60 fps | 11 ms |
 
-- Console outputs 120 Hz: use the 1080p @ 120 mode with frame generation off (1440p output, 15 ms).
-- Use an uncompressed capture mode (NV12 or YUY2, not MJPG) on a USB 3 port.
-- Capture at 1080p unless you need more. On the same PC, 1440p60 capture gave 16 ms without frame generation and 25 ms with 2x; 4K60 capture gave 26 ms, and with 2x it could not hold 60 fps (53 ms).
+- The 30 fps rows have not yet been verified during actual gameplay, and 30 → 60 paced less evenly than 30 → 120 in testing.
+- Frame generation makes motion smoother, not controls faster: a 30 fps game still reacts at 30 fps.
+- 120 fps needs a 120 Hz or faster monitor.
+
+### Optional upscaling
+
+With a 60 fps source: 1440p screen, 1.33x High, 16 ms alone or 23 ms with 2x. 4K screen, 2x Medium, about 19 ms or 26 ms.
+
+Use an uncompressed capture mode (NV12 or YUY2, not MJPG) on a USB 3 port, and capture at 1080p unless you need more.
 
 **About the delay figure:** it runs from the app receiving a frame to the app drawing it. The card's own delay, Windows' format conversion, screen refresh and the monitor come on top. Other apps may measure something different, so compare with a slow-motion video of the console's screen next to the app. No side-by-side comparison with other viewers has been done.
 
