@@ -376,7 +376,7 @@ impl App {
             let h = std::mem::take(&mut engine.shared.stats.lock().unwrap().hitches);
             if h.late_input + h.late_output + h.repeated + h.raw_late + h.quiet > 0 {
                 log::info!(
-                    "stutter, last 10 s: {} late captured frames (worst {:.0} ms), {} late shown frames (worst {:.0} ms), {} captured frames identical to the one before; from the device: {} frames, {} late, {} pictures held too long, {} taken on small movement",
+                    "stutter, last 10 s: {} late captured frames (worst {:.0} ms), {} late shown frames (worst {:.0} ms), {} captured frames identical to the one before; from the device: {} frames, {} late, pictures sent once/twice/3+ times: {}/{}/{}, {} taken on small movement",
                     h.late_input,
                     h.worst_input,
                     h.late_output,
@@ -384,7 +384,9 @@ impl App {
                     h.repeated,
                     h.raw,
                     h.raw_late,
-                    h.held,
+                    h.runs[0],
+                    h.runs[1],
+                    h.runs[2],
                     h.quiet
                 );
             }

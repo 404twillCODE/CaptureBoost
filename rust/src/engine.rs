@@ -131,8 +131,8 @@ pub struct Hitches {
     /// Frames from the device before any are dropped, and how many of those came late.
     pub raw: u32,
     pub raw_late: u32,
-    /// Pictures the source sent for longer than one of its game frames.
-    pub held: u32,
+    /// Pictures the source sent once, twice, or three times or more.
+    pub runs: [u32; 3],
     /// Passed on for being overdue although it differed: movement too small to notice.
     pub quiet: u32,
 }
@@ -383,13 +383,15 @@ fn capture_thread(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
             }
             let time = shared.now();
             let sample: Vec<u8> = rgba.iter().skip(1).step_by(4 * 997).copied().collect();
-            let (late, held) = cadence.feed(&sample, time, signal.get(), every as u32 + 1);
+            let (late, ended) = cadence.feed(&rgba, time, signal.get());
             let new = every <= 1.0 || repeats.is_new(&rgba, time, signal.get() * every / 2.0);
             {
                 let hitches = &mut shared.stats.lock().unwrap().hitches;
                 hitches.raw += 1;
                 hitches.raw_late += late as u32;
-                hitches.held += held as u32;
+                if let Some(n) = ended {
+                    hitches.runs[n.min(3) as usize - 1] += 1;
+                }
                 hitches.quiet += (every > 1.0 && repeats.quiet) as u32;
             }
             if !new {

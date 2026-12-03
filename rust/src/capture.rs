@@ -165,7 +165,8 @@ pub fn run(
     let chosen = modes.iter().find(|m| m.label == mode).or_else(|| preferred(&modes));
     unsafe {
         if let Some(m) = chosen {
-            log::info!("capture mode: {}", m.label);
+            // The label rounds the rate; 59.94 and 60 matter for stutter.
+            log::info!("capture mode: {}, exactly {:.3} fps", m.label, m.fps);
             let native = reader.GetNativeMediaType(VIDEO, m.index)?;
             reader.SetCurrentMediaType(VIDEO, None, &native).context("the device refused this capture mode")?;
         }

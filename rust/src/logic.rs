@@ -127,6 +127,16 @@ pub fn fill_screen(screen: u32, source: u32) -> usize {
         .unwrap_or(SCALES.len() - 1)
 }
 
+/// Every 97th pixel's green: enough to see motion, cheap enough for 4K.
+fn sample(rgba: &[u8]) -> Vec<u8> {
+    rgba.iter().skip(1).step_by(4 * 97).copied().collect()
+}
+
+/// Whether two samples differ by more than a capture card's noise.
+fn moved(a: &[u8], b: &[u8]) -> bool {
+    a.len() != b.len() || a.iter().zip(b).filter(|(a, b)| a.abs_diff(**b) > 6).count() > a.len() / 2000
+}
+
 /// Decides which frames of a signal are new game frames when the game runs at half its rate.
 #[derive(Default)]
 pub struct Repeats {
@@ -140,11 +150,9 @@ pub struct Repeats {
 impl Repeats {
     /// `period` is half a game frame. A still picture is passed on every third.
     pub fn is_new(&mut self, rgba: &[u8], time: f64, period: f64) -> bool {
-        // Every 97th pixel's green: enough to see motion, cheap enough for 4K.
-        let sample: Vec<u8> = rgba.iter().skip(1).step_by(4 * 97).copied().collect();
+        let sample = sample(rgba);
         let since = self.taken.map_or(f64::MAX, |t| time - t);
-        let moved = sample.len() != self.sample.len()
-            || sample.iter().zip(&self.sample).filter(|(a, b)| a.abs_diff(**b) > 6).count() > sample.len() / 2000;
+        let moved = moved(&sample, &self.sample);
         // A game frame lasts two periods. The margins allow for uneven arrival.
         let new = (moved && since > 1.3 * period) || since > 2.5 * period;
         self.quiet = new && !moved && sample != self.sample;
@@ -155,7 +163,7 @@ impl Repeats {
     }
 }
 
-/// The furthest a smoothed time may fall behind the real arrival, in seconds.
+/// The furthest a smoothed time may be from the real arrival, in seconds.
 const MAX_LAG: f64 = 0.008;
 
 /// What the capture device delivers, before any frame is dropped. For the log only: it tells
@@ -168,18 +176,18 @@ pub struct Cadence {
 }
 
 impl Cadence {
-    /// `period` is one signal frame. Returns (arrived late, a picture just ended after being
-    /// sent `hold` times or more).
-    pub fn feed(&mut self, sample: &[u8], time: f64, period: f64, hold: u32) -> (bool, bool) {
+    /// `period` is one signal frame. Returns whether it arrived late and, when a new picture
+    /// begins, for how many frames the one before was sent.
+    pub fn feed(&mut self, rgba: &[u8], time: f64, period: f64) -> (bool, Option<u32>) {
         let late = self.last.replace(time).is_some_and(|t| time - t > 1.5 * period);
-        if sample == self.sample.as_slice() {
+        let sample = sample(rgba);
+        if !moved(&sample, &self.sample) {
             self.run += 1;
-            return (late, false);
+            return (late, None);
         }
-        let held = self.run >= hold;
-        self.run = 1;
-        self.sample = sample.to_vec();
-        (late, held)
+        let ended = (self.run > 0).then_some(self.run);
+        (self.sample, self.run) = (sample, 1);
+        (late, ended)
     }
 }
 
@@ -218,11 +226,14 @@ impl SourceClock {
             }
             arrival
         } else {
-            // A slower stretch must not drag the period along with it.
-            self.period += 0.002 * error.clamp(-0.2 * self.period, 0.2 * self.period);
+            // Only jitter teaches the period. A still screen is passed on more slowly, and
+            // must not stretch it, or motion resumes against the wrong timing.
+            if error.abs() < 0.2 * self.period {
+                self.period += 0.002 * error;
+            }
             // Smoothing is for jitter only. Left to itself the stamp would trail a slower
-            // source by tens of milliseconds, swelling the delay and then snapping back.
-            (expected + 0.05 * error).max(arrival - MAX_LAG)
+            // source, or run ahead of a faster one, by tens of milliseconds.
+            (expected + 0.05 * error).clamp(arrival - MAX_LAG, arrival + MAX_LAG)
         };
         self.t = Some(now);
         now
@@ -347,15 +358,33 @@ mod tests {
     }
 
     #[test]
-    fn cadence_tells_a_lost_frame_from_a_held_one() {
+    fn cadence_counts_late_frames_and_run_lengths_despite_noise() {
         let p = 1.0 / 60.0;
         let mut c = Cadence::default();
-        // (picture, signal slot): 2 3 | held three times, then one slot never arrives.
-        let frames = [(1, 0), (1, 1), (2, 2), (2, 3), (2, 4), (3, 5), (3, 6), (4, 8), (4, 9)];
-        let seen: Vec<(bool, bool)> = frames.iter().map(|&(v, slot)| c.feed(&[v], slot as f64 * p, p, 3)).collect();
+        // (picture, signal slot): sent 2, 3, 2 times; one slot never arrives.
+        let frames = [(1, 0), (1, 1), (2, 2), (2, 3), (2, 4), (3, 5), (3, 6), (4, 8)];
+        let seen: Vec<(bool, Option<u32>)> = frames
+            .iter()
+            .map(|&(v, slot)| c.feed(&vec![v * 40 + (slot % 2) as u8; 40_000], slot as f64 * p, p))
+            .collect();
+        assert_eq!(seen.iter().filter_map(|s| s.1).collect::<Vec<_>>(), vec![2, 3, 2]);
         assert_eq!(seen.iter().filter(|s| s.0).count(), 1);
-        assert_eq!(seen.iter().filter(|s| s.1).count(), 1);
-        assert!(seen[5].1 && seen[7].0);
+    }
+
+    #[test]
+    fn a_long_still_screen_does_not_disturb_the_clock() {
+        let p = 1.0 / 30.0;
+        let mut c = SourceClock::new(p);
+        let (mut t, mut worst) = (0.0, 0.0f64);
+        // Playing, 90 seconds paused (passed on every 50 ms), playing again.
+        for (gap, frames) in [(p, 300), (0.05, 1800), (p, 300)] {
+            for _ in 0..frames {
+                t += gap;
+                worst = worst.max((t - c.tick(t)).abs());
+            }
+        }
+        assert!(worst < 0.009, "stamps strayed {:.0} ms", worst * 1000.0);
+        assert!((c.period - p).abs() < 0.001);
     }
 
     #[test]
