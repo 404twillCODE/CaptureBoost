@@ -798,6 +798,10 @@ impl App {
         }
         caption(ui, "Quality");
         segmented(ui, "quality", &QUALITY, &mut s.quality);
+        if s.scale > 0 {
+            switch(ui, "Natural look", &mut s.natural);
+            caption(ui, "NVIDIA's model for clean sources. Turn it off for a stronger, processed look.");
+        }
         if s.scale == 0 || (source.0 > 0 && fit_scale(s.scale, source.0, source.1) == 0) {
             caption(ui, "Clean up at the same resolution");
             segmented(ui, "cleanup", &CLEANUP, &mut s.cleanup);

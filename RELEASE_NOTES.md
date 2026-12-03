@@ -1,3 +1,4 @@
-## What's new in 0.3.5
+## What's new in 0.3.6
 
-- Fixes a timing bug: when the game's frame rate dipped or the picture stood still, the delay could swell and snap back, which showed as stutter. Dropped frames from the game or capture card can still show.
+- **Natural look** for AI upscaling, on by default: uses NVIDIA's model meant for clean sources such as a capture card. Switch it off to get the previous look. It can take a little longer per frame, mostly at High and Ultra.
+- Copied logs keep more history.

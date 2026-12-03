@@ -352,7 +352,7 @@ fn capture_thread(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
         let mut halved = false;
         let mut previous: Vec<u8> = Vec::new();
         let listed = |modes: &[capture::Mode]| {
-            log::info!("capture modes: {}", modes.iter().map(|m| m.label.as_str()).collect::<Vec<_>>().join(", "));
+            log::info!("capture modes offered: {}", modes.len());
             let used = modes.iter().find(|m| m.label == mode).or_else(|| capture::preferred(modes));
             if let Some(m) = used {
                 signal.set(1.0 / m.fps.max(1.0));
@@ -533,11 +533,12 @@ impl Pipeline {
         }
         let scale = if blocked { 0 } else { scale };
         let mut output = scaled(scale, w, h);
-        // NVIDIA's numbering: upscaling 1-4, denoise from 8, deblur from 12.
+        // NVIDIA's numbering: upscaling 1-4, denoise from 8, deblur from 12,
+        // upscaling of clean (high bitrate) sources from 16.
         let wanted = if blocked {
             None
         } else if scale > 0 {
-            Some(s.quality as u32 + 1)
+            Some(s.quality as u32 + if s.natural { 16 } else { 1 })
         } else if s.cleanup > 0 {
             Some(if s.cleanup == 1 { 8 } else { 12 } + s.quality as u32)
         } else {

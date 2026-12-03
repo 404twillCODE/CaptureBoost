@@ -33,6 +33,8 @@ pub struct Settings {
     pub check_updates: bool,
     /// The game renders at 30 fps inside a faster signal, so repeats are dropped.
     pub game_30: bool,
+    /// Upscale with NVIDIA's model for clean sources, which repaints less than the usual one.
+    pub natural: bool,
 }
 
 impl Default for Settings {
@@ -56,6 +58,7 @@ impl Default for Settings {
             show_stats: false,
             check_updates: true,
             game_30: false,
+            natural: true,
         }
     }
 }
@@ -73,8 +76,8 @@ impl Settings {
     }
 
     /// The parts that decide which models are loaded.
-    pub fn ai_key(&self) -> (usize, usize, usize, bool, usize, bool, bool) {
-        (self.scale, self.quality, self.cleanup, self.multiplier > 1, self.fg_quality, self.fg_first, self.auto_reduce)
+    pub fn ai_key(&self) -> (usize, usize, usize, bool, usize, bool, bool, bool) {
+        (self.scale, self.quality, self.cleanup, self.multiplier > 1, self.fg_quality, self.fg_first, self.auto_reduce, self.natural)
     }
 }
 
