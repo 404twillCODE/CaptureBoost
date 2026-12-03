@@ -67,7 +67,7 @@ Tested on an RTX 5080 with an Elgato 4K S. Other hardware has had little or no t
 
 ## If something goes wrong
 
-Press **Self-test** in Settings, then **Open log folder** and look at `captureboost.log`. It lists your device names, so read it before posting it publicly.
+Press **Copy log**, on the warning itself or in Settings under Help, and paste it into your message. It lists your PC's PC hardware, driver, device names, settings and what you did in the app (your Windows account name is removed), so read it before posting it publicly.
 
 Uninstall by deleting the exe and `%LOCALAPPDATA%\CaptureBoost`.
 
@@ -78,7 +78,7 @@ cd rust
 cargo build --release
 ```
 
-The exe is `rust\target\release\captureboost.exe`. To publish an update: raise `version` in `rust/Cargo.toml`, run `cargo build`, edit `RELEASE_NOTES.md`, commit, then push a matching tag such as `v0.3.1`. GitHub Actions builds the release, and installed copies offer it.
+The exe is `rust\target\release\captureboost.exe`. To publish an update: raise `version` in `rust/Cargo.toml`, run `cargo build`, edit `RELEASE_NOTES.md`, commit, then push a matching tag such as `v0.3.2`. GitHub Actions builds the release, and installed copies offer it.
 
 ## Credits and legal
 

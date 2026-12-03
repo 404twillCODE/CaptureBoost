@@ -22,11 +22,9 @@ fn complete(libs: &Path) -> bool {
 
 /// The folder with NVIDIA's DLLs, if it is already on this PC.
 pub fn find() -> Option<PathBuf> {
-    let data = data_dir();
-    // The second one is where the earlier Python version installed it.
-    [data.join(r"nvvfx\libs"), data.join(r"env\Lib\site-packages\nvvfx\libs")]
-        .into_iter()
-        .find(|d| complete(d))
+    // Only this program's own checksummed download: leftovers from the earlier
+    // Python version are not trusted, as their version is unknown.
+    Some(data_dir().join(r"nvvfx\libs")).filter(|d| complete(d))
 }
 
 /// NVIDIA's DLLs need Microsoft's C++ runtime, which most PCs already have.

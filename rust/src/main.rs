@@ -3,6 +3,7 @@
 
 mod audio;
 mod capture;
+mod diag;
 mod engine;
 mod install;
 mod logic;
@@ -12,47 +13,10 @@ mod update;
 mod video;
 mod widgets;
 
-use std::io::Write;
-use std::sync::Mutex;
-
-struct Logger(Mutex<Option<std::fs::File>>);
-
-impl log::Log for Logger {
-    fn enabled(&self, m: &log::Metadata) -> bool {
-        // Only this program's messages and real errors from libraries.
-        m.level() <= log::Level::Error || m.target().starts_with("captureboost")
-    }
-
-    fn log(&self, r: &log::Record) {
-        if !self.enabled(r.metadata()) {
-            return;
-        }
-        let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        if let Some(f) = self.0.lock().unwrap().as_mut() {
-            let _ = writeln!(f, "{seconds} {} {}", r.level(), r.args());
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-fn start_log() {
-    let dir = install::data_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join("captureboost.log");
-    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1_000_000) {
-        let _ = std::fs::rename(&path, dir.join("captureboost.log.1"));
-    }
-    let file = std::fs::OpenOptions::new().create(true).append(true).open(path).ok();
-    if log::set_boxed_logger(Box::new(Logger(Mutex::new(file)))).is_ok() {
-        log::set_max_level(log::LevelFilter::Info);
-    }
-    std::panic::set_hook(Box::new(|info| log::error!("crash: {info}")));
-}
-
 fn main() {
-    start_log();
+    diag::start_log();
     log::info!("--- CaptureBoost {} ---", env!("CARGO_PKG_VERSION"));
+    log::info!("system: {}", diag::system().replace('\n', " | "));
     let args: Vec<String> = std::env::args().skip(1).collect();
     let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let flag = |name: &str| args.iter().any(|a| a == name);
@@ -97,6 +61,7 @@ fn main() {
         cycle: flag("--cycle"),
         self_test: flag("--run-self-test"),
         example_update: flag("--example-update"),
+        copy_log: flag("--copy-log"),
     };
     update::clean_up();
     let options = eframe::NativeOptions {

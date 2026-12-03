@@ -82,6 +82,12 @@ fn open(device: &str) -> Result<Open> {
         .map(|(_, a)| a)
         .ok_or_else(|| anyhow!("\"{device}\" is not connected"))?;
     unsafe {
+        let mut link = PWSTR::null();
+        let mut length = 0;
+        if activate.GetAllocatedString(&MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, &mut link, &mut length).is_ok() {
+            log::info!("capture hardware: {}", hardware_id(&link.to_string().unwrap_or_default()));
+            CoTaskMemFree(Some(link.0 as *const _));
+        }
         let source: IMFMediaSource = activate.ActivateObject().context("could not open the device")?;
         let mut attributes = None;
         MFCreateAttributes(&mut attributes, 1)?;
@@ -91,6 +97,11 @@ fn open(device: &str) -> Result<Open> {
             .context("could not read from the device (is another app using it?)")?;
         Ok(Open { source, reader })
     }
+}
+
+/// The bus, maker and product from a device path, without the unit's serial number.
+fn hardware_id(link: &str) -> String {
+    link.trim_start_matches(r"\\?\").split('#').take(2).collect::<Vec<_>>().join(" ")
 }
 
 fn pair(value: u64) -> (u32, u32) {
@@ -154,6 +165,7 @@ pub fn run(
     let chosen = modes.iter().find(|m| m.label == mode).or_else(|| preferred(&modes));
     unsafe {
         if let Some(m) = chosen {
+            log::info!("capture mode: {}", m.label);
             let native = reader.GetNativeMediaType(VIDEO, m.index)?;
             reader.SetCurrentMediaType(VIDEO, None, &native).context("the device refused this capture mode")?;
         }
@@ -227,6 +239,12 @@ fn bgrx_to_rgba(pixels: &mut [u8]) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hardware_id_leaves_out_the_serial_number() {
+        let id = super::hardware_id(r"\\?\usb#vid_0fd9&pid_008b&mi_00#7&serial&0&0000#{e5323777}\global");
+        assert_eq!(id, "usb vid_0fd9&pid_008b&mi_00");
+    }
+
     #[test]
     fn swaps_red_and_blue_and_makes_opaque() {
         let mut p = vec![1, 2, 3, 0, 10, 20, 30, 40];

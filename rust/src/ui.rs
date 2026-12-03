@@ -4,7 +4,7 @@ use crate::engine::{Engine, TEST_PATTERN};
 use crate::logic::*;
 use crate::video::Video;
 use crate::widgets::*;
-use crate::{audio, capture, install, update};
+use crate::{audio, capture, diag, engine, install, update};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Id, Rect, RichText, Sense, Stroke, ViewportCommand};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
@@ -29,6 +29,7 @@ pub struct Automation {
     pub cycle: bool,
     pub self_test: bool,
     pub example_update: bool,
+    pub copy_log: bool,
 }
 
 #[derive(Default)]
@@ -76,6 +77,11 @@ pub struct App {
     shot_requested: bool,
     cycled: u64,
     test_result: Arc<Mutex<Option<String>>>,
+    copied: Option<Instant>,
+    logged: Instant,
+    logged_status: String,
+    logged_settings: Settings,
+    logged_view: String,
 }
 
 fn settings_path() -> PathBuf {
@@ -141,11 +147,18 @@ impl App {
             shot_requested: false,
             cycled: 0,
             test_result: Default::default(),
+            copied: None,
+            logged: Instant::now(),
+            logged_status: String::new(),
+            logged_settings: Settings::default(),
+            logged_view: String::new(),
             automation,
         };
         if app.automation.fullscreen {
             cc.egui_ctx.send_viewport_cmd(ViewportCommand::Fullscreen(true));
         }
+        log::info!("settings: {:?}", app.settings);
+        app.logged_settings = app.settings.clone();
         app.start_engine(&cc.egui_ctx);
         if app.automation.example_update {
             app.updates.lock().unwrap().release = Some(update::Release::example());
@@ -188,6 +201,7 @@ impl App {
     }
 
     fn install_update(&self, release: update::Release, ctx: &egui::Context) {
+        log::info!("pressed: install update {}", release.tag_name);
         let state = self.updates.clone();
         let ctx = ctx.clone();
         {
@@ -218,13 +232,8 @@ impl App {
         if installed {
             // This runs every frame until the window closes: start the new copy once.
             self.updates.lock().unwrap().installed = false;
-            // Release the capture card before the new copy asks for it.
-            self.audio = None;
-            self.engine = None;
-            if let Err(e) = update::restart() {
-                log::error!("restart after update: {e:#}");
-            }
-            ctx.send_viewport_cmd(ViewportCommand::Close);
+            // Releases the capture card before the new copy asks for it.
+            self.restart(ctx);
             return;
         }
         let Some(release) = release else { return };
@@ -258,6 +267,9 @@ impl App {
                     if busy || note.starts_with("Update failed") {
                         caption(ui, &note);
                     }
+                    if note.starts_with("Update failed") {
+                        self.copy_log_button(ui);
+                    }
                     ui.horizontal(|ui| {
                         if newer && ui.add_enabled(!busy, egui::Button::new("Install and restart")).clicked() {
                             self.install_update(release.clone(), ctx);
@@ -285,6 +297,103 @@ impl App {
         if let Some(engine) = &mut self.engine {
             engine.update(&self.settings);
         }
+    }
+
+    /// What the app is doing right now, for the report.
+    fn state(&self) -> String {
+        let mut text = format!("Settings: {:?}\n", self.settings);
+        text += &format!("Capture devices: {:?}\nSound inputs: {:?}\n", self.devices, self.inputs);
+        if let Some(engine) = &self.engine {
+            let status = engine.shared.status.lock().unwrap().clone();
+            let (modes, used) = engine.shared.modes.lock().unwrap().clone();
+            text += &format!("Capture mode: {used} of {modes:?}\n");
+            text += &format!("Screen: {} Hz, {} lines\n", engine.shared.refresh.load(Relaxed), engine.shared.screen.load(Relaxed));
+            text += &format!("Messages: capture [{}] AI [{}] sound [{}]\n", status.capture, status.ai, self.audio_note);
+            text += &figures(&engine.shared.stats.lock().unwrap());
+        }
+        if let Some(test) = self.test_result.lock().unwrap().as_deref() {
+            text += &format!("\nSelf-test: {test}");
+        }
+        text
+    }
+
+    fn copy_log_button(&mut self, ui: &mut egui::Ui) {
+        let fresh = self.copied.is_some_and(|t| t.elapsed().as_secs() < 3);
+        if ui.button(if fresh { "Copied. Paste it to the developer" } else { "Copy log" }).clicked() {
+            self.copy_log(ui.ctx());
+        }
+    }
+
+    fn copy_log(&mut self, ctx: &egui::Context) {
+        log::info!("pressed: copy log");
+        if let Some(audio) = &self.audio {
+            log::info!("{}", audio.summary());
+        }
+        ctx.copy_text(diag::report(&self.state()));
+        self.copied = Some(Instant::now());
+    }
+
+    /// Notes changes as they happen, and the figures once a minute.
+    fn record(&mut self, ctx: &egui::Context) {
+        // Once the mouse is let go, so dragging a slider writes one line.
+        if self.settings != self.logged_settings && !ctx.input(|i| i.pointer.any_down()) {
+            log::info!("settings changed: {:?}", self.settings);
+            self.logged_settings = self.settings.clone();
+        }
+        let Some(engine) = &self.engine else { return };
+        // What the user is looking at. Window size only once the mouse is let go.
+        if !ctx.input(|i| i.pointer.any_down()) {
+            let view = ctx.input(|i| {
+                let v = i.viewport();
+                let size = i.screen_rect().size() * i.pixels_per_point();
+                format!(
+                    "window {:.0}x{:.0}, fullscreen {}, minimised {}, focused {}",
+                    size.x,
+                    size.y,
+                    v.fullscreen.unwrap_or(false),
+                    v.minimized.unwrap_or(false),
+                    v.focused.unwrap_or(true)
+                )
+            });
+            let view = format!(
+                "{view}, settings panel {}, compare {}, screen {} Hz {} lines",
+                self.show_settings,
+                self.compare,
+                engine.shared.refresh.load(Relaxed),
+                engine.shared.screen.load(Relaxed)
+            );
+            if view != self.logged_view {
+                log::info!("view: {view}");
+                self.logged_view = view;
+            }
+        }
+        let status = engine.shared.status.lock().unwrap().clone();
+        let now = format!("capture [{}] AI [{}] sound [{}]", status.capture, status.ai, self.audio_note);
+        if now != self.logged_status {
+            log::info!("status: {now}");
+            self.logged_status = now;
+        }
+        let every = self.logged.elapsed().as_secs() >= 60;
+        // An early line too, so a short session still has figures.
+        let early = self.started.elapsed().as_secs() < 12 && self.logged.elapsed().as_secs() >= 10;
+        if every || early {
+            self.logged = Instant::now();
+            log::info!("{}", figures(&engine.shared.stats.lock().unwrap()));
+            if let Some(audio) = &self.audio {
+                log::info!("{}", audio.summary());
+            }
+        }
+    }
+
+    /// Closes the card and starts a fresh copy of the app.
+    fn restart(&mut self, ctx: &egui::Context) {
+        log::info!("restarting");
+        self.audio = None;
+        self.engine = None;
+        if let Err(e) = update::restart() {
+            log::error!("restart: {e:#}");
+        }
+        ctx.send_viewport_cmd(ViewportCommand::Close);
     }
 
     fn update_audio(&mut self) {
@@ -556,6 +665,8 @@ impl App {
                         caption(ui, &format!("Version {}. {note}", update::VERSION));
 
                         heading(ui, "Help");
+                        caption(ui, "Something wrong? Copy the log and send it to the developer.");
+                        self.copy_log_button(ui);
                         ui.horizontal(|ui| {
                             test = ui.button("Self-test").clicked();
                             if ui.button("Open log folder").clicked() {
@@ -570,6 +681,7 @@ impl App {
                 });
             });
         if rescan {
+            log::info!("pressed: rescan devices");
             self.devices = capture::devices();
             self.inputs = audio::inputs();
             self.audio_key.clear();
@@ -581,6 +693,12 @@ impl App {
             self.run_self_test(ctx);
         }
         if self.settings != before {
+            // Choosing an upscale or clean-up setting asks to try it again.
+            let (scale, cleanup) = (self.settings.scale, self.settings.cleanup);
+            let turned_on = (scale, cleanup) != (before.scale, before.cleanup) && (scale > 0 || cleanup > 0);
+            if turned_on && engine::upscaling_blocked() && !engine::gpu_broken() {
+                engine::retry_upscaling();
+            }
             if self.settings.device != before.device {
                 self.settings.mode.clear();
                 if let Some(e) = &self.engine {
@@ -695,6 +813,7 @@ impl App {
         if self.testing {
             return;
         }
+        log::info!("pressed: self-test");
         self.testing = true;
         // The test needs the GPU to itself; the engine restarts when it is done.
         let engine = self.engine.take();
@@ -715,10 +834,11 @@ impl App {
         });
     }
 
-    fn notices(&self, ctx: &egui::Context) {
+    fn notices(&mut self, ctx: &egui::Context) {
         let Some(engine) = &self.engine else { return };
         let status = engine.shared.status.lock().unwrap().clone();
-        let lines: Vec<&str> = [status.capture.as_str(), status.ai.as_str(), self.audio_note.as_str()]
+        let audio_note = self.audio_note.clone();
+        let lines: Vec<&str> = [status.capture.as_str(), status.ai.as_str(), audio_note.as_str()]
             .into_iter()
             .filter(|l| !l.is_empty())
             .collect();
@@ -732,6 +852,8 @@ impl App {
                 });
             });
         }
+        let (broken, blocked) = (engine::gpu_broken(), engine::upscaling_blocked());
+        let (mut restart, mut retry) = (false, false);
         if !lines.is_empty() {
             egui::Area::new(Id::new("notices")).anchor(Align2::CENTER_TOP, vec2(0.0, 58.0)).show(ctx, |ui| {
                 card().show(ui, |ui| {
@@ -739,8 +861,22 @@ impl App {
                     for line in lines {
                         ui.label(RichText::new(line).size(13.0).color(WARN));
                     }
+                    ui.horizontal(|ui| {
+                        self.copy_log_button(ui);
+                        if broken {
+                            restart = ui.button("Restart now").clicked();
+                        } else if blocked {
+                            retry = ui.button("Try upscaling again").clicked();
+                        }
+                    });
                 });
             });
+        }
+        if retry {
+            engine::retry_upscaling();
+        }
+        if restart {
+            self.restart(ctx);
         }
     }
 
@@ -780,7 +916,11 @@ impl App {
                 if let Some(Err(e)) = &d.result {
                     ui.colored_label(WARN, e);
                 }
+                let failed = matches!(d.result, Some(Err(_)));
                 drop(d);
+                if failed {
+                    self.copy_log_button(ui);
+                }
                 if ui.add(egui::Button::new(RichText::new("Download and start").size(16.0))).clicked() {
                     *self.download.lock().unwrap() = Download { running: true, ..Default::default() };
                     let state = self.download.clone();
@@ -815,6 +955,11 @@ impl App {
 
     fn automate(&mut self, ctx: &egui::Context) {
         let elapsed = self.started.elapsed().as_secs_f64();
+        if self.automation.copy_log && elapsed > 8.0 {
+            self.automation.copy_log = false;
+            self.copy_log(ctx);
+            println!("--- log copied");
+        }
         if self.automation.self_test && elapsed > 6.0 {
             self.automation.self_test = false;
             println!("--- self-test started");
@@ -889,6 +1034,22 @@ fn save_png(path: &std::path::Path, image: &egui::ColorImage) -> anyhow::Result<
     Ok(())
 }
 
+fn figures(s: &engine::Stats) -> String {
+    format!(
+        "figures: in {:.1} fps, out {:.1} fps, AI {:.1} ms, delay {:.1} ms, convert {:.1} ms, worst gap {:.1} ms, skipped {}/{}, {:?} -> {:?}",
+        s.input_gap.fps(),
+        s.output_gap.fps(),
+        s.ai.mean(),
+        s.total.mean(),
+        s.convert.mean(),
+        s.output_gap.percentile(0.99),
+        s.skipped_input,
+        s.skipped_output,
+        s.source,
+        s.output
+    )
+}
+
 fn card() -> egui::Frame {
     egui::Frame::new().fill(CARD).corner_radius(14.0).inner_margin(10.0).stroke(Stroke::new(1.0, LINE))
 }
@@ -930,6 +1091,7 @@ impl eframe::App for App {
             self.start_engine(ctx);
         }
         self.screen_refresh(frame);
+        self.record(ctx);
         self.update_audio();
         self.keys(ctx);
 
@@ -957,5 +1119,7 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.audio = None;
         self.engine = None;
+        // A run without this line ended in a crash or was killed.
+        log::info!("closed normally");
     }
 }

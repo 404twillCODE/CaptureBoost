@@ -2,7 +2,7 @@
 
 use crate::logic::*;
 use crate::{capture, nv};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
@@ -13,6 +13,27 @@ pub const TEST_PATTERN: &str = "Test pattern (no capture card)";
 
 /// Set for the rest of the process once CUDA has crashed.
 static GPU_BROKEN: AtomicBool = AtomicBool::new(false);
+/// Upscaling and clean-up stay off after they crashed the GPU, until the user retries.
+static SR_BLOCKED: AtomicBool = AtomicBool::new(false);
+
+fn sr_marker() -> PathBuf {
+    crate::install::data_dir().join("upscaling-crashed")
+}
+
+pub fn gpu_broken() -> bool {
+    GPU_BROKEN.load(Relaxed)
+}
+
+pub fn upscaling_blocked() -> bool {
+    SR_BLOCKED.load(Relaxed)
+}
+
+pub fn retry_upscaling() {
+    log::info!("upscaling re-enabled by the user");
+    let _ = std::fs::remove_file(sr_marker());
+    SR_BLOCKED.store(false, Relaxed);
+}
+
 /// Devices held by a capture thread: one owner each, so a stuck one blocks only itself.
 static DEVICES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -419,6 +440,32 @@ pub struct Pipeline {
     fg_first: bool,
     primed: bool,
     pub notes: Vec<String>,
+    /// This pipeline wrote the crash marker and has not yet shown upscaling to work.
+    unproven: u32,
+}
+
+/// Frames upscaling must survive before its crash guard is removed.
+const PROVING: u32 = 30;
+
+impl Drop for Pipeline {
+    fn drop(&mut self) {
+        // Reached on every orderly exit. A crash that kills the process skips this,
+        // so the marker is still there at the next start.
+        if self.unproven > 0 {
+            let _ = std::fs::remove_file(sr_marker());
+        }
+    }
+}
+
+/// For testing the crash handling: CAPTUREBOOST_FAULT=sr or fg fakes a GPU crash after 120 frames.
+fn injected_fault(upscaling: bool) -> Result<()> {
+    static FRAMES: AtomicU32 = AtomicU32::new(0);
+    let Ok(kind) = std::env::var("CAPTUREBOOST_FAULT") else { return Ok(()) };
+    if (kind == "fg" || upscaling) && FRAMES.fetch_add(1, Relaxed) == 120 {
+        let step = if kind == "sr" { "running upscaling" } else { "running frame generation" };
+        return Err(anyhow::Error::from(nv::GpuBroken("injected for testing".into()))).context(step);
+    }
+    Ok(())
 }
 
 fn fatal(e: &anyhow::Error) -> bool {
@@ -449,9 +496,16 @@ impl Pipeline {
         if scale != s.scale {
             notes.push(format!("Upscale set to {}: more would exceed 4K from {w}x{h}", SCALES[scale].1));
         }
+        let blocked = upscaling_blocked() && (scale > 0 || s.cleanup > 0);
+        if blocked {
+            notes.push("Upscaling is off because it crashed the GPU before".into());
+        }
+        let scale = if blocked { 0 } else { scale };
         let mut output = scaled(scale, w, h);
         // NVIDIA's numbering: upscaling 1-4, denoise from 8, deblur from 12.
-        let wanted = if scale > 0 {
+        let wanted = if blocked {
+            None
+        } else if scale > 0 {
             Some(s.quality as u32 + 1)
         } else if s.cleanup > 0 {
             Some(if s.cleanup == 1 { 8 } else { 12 } + s.quality as u32)
@@ -459,13 +513,22 @@ impl Pipeline {
             None
         };
         let mut sr = None;
+        let mut unproven = 0;
         if let Some(level) = wanted {
-            match nv::SuperRes::new(rt, (w, h), output, level) {
+            if !sr_marker().exists() && std::fs::write(sr_marker(), "the app stopped while upscaling was starting").is_ok() {
+                unproven = PROVING;
+            }
+            // Logged first: a native crash would leave nothing afterwards.
+            log::info!("loading upscaling {w}x{h} -> {}x{} level {level}", output.0, output.1);
+            match nv::SuperRes::new(rt, (w, h), output, level).context("loading upscaling") {
                 Ok(effect) => sr = Some(effect),
                 Err(e) if fatal(&e) => return Err(e),
                 Err(e) => {
+                    if std::mem::take(&mut unproven) > 0 {
+                        let _ = std::fs::remove_file(sr_marker());
+                    }
                     log::error!("super resolution unavailable: {e:#}");
-                    notes.push(format!("Upscaling is off: {e}"));
+                    notes.push(format!("Upscaling is off: {e:#}"));
                     output = (w, h);
                 }
             }
@@ -473,12 +536,13 @@ impl Pipeline {
         let mut fg = None;
         if s.multiplier > 1 {
             let size = if s.fg_first { (w, h) } else { output };
-            match nv::FrameGen::new(rt, size.0, size.1, s.fg_quality as u32) {
+            log::info!("loading frame generation {}x{} mode {}", size.0, size.1, s.fg_quality);
+            match nv::FrameGen::new(rt, size.0, size.1, s.fg_quality as u32).context("loading frame generation") {
                 Ok(effect) => fg = Some(effect),
                 Err(e) if fatal(&e) => return Err(e),
                 Err(e) => {
                     log::error!("frame generation unavailable: {e:#}");
-                    notes.push(format!("Frame generation is off (needs an RTX 40 or 50): {e}"));
+                    notes.push(format!("Frame generation is off (needs an RTX 40 or 50): {e:#}"));
                 }
             }
         }
@@ -487,7 +551,7 @@ impl Pipeline {
             output.0, output.1, SCALES[scale].1, QUALITY[s.quality], CLEANUP[s.cleanup], sr.is_some(),
             fg.is_some(), FG_QUALITY[s.fg_quality], s.fg_first
         );
-        Ok(Pipeline { sr, fg, transfer: nv::Transfer::new(rt), pool: Vec::new(), fg_first: s.fg_first, primed: false, notes })
+        Ok(Pipeline { sr, fg, transfer: nv::Transfer::new(rt), pool: Vec::new(), fg_first: s.fg_first, primed: false, notes, unproven })
     }
 
     /// Hands each picture for this source frame to `emit` as soon as it is ready,
@@ -498,7 +562,16 @@ impl Pipeline {
         multiplier: u32,
         mut emit: impl FnMut(Arc<Picture>, usize, usize),
     ) -> Result<()> {
-        let Pipeline { sr, fg, transfer, pool, fg_first, primed, .. } = self;
+        let Pipeline { sr, fg, transfer, pool, fg_first, primed, unproven, .. } = self;
+        let mut survived = || {
+            if *unproven > 0 {
+                *unproven -= 1;
+                if *unproven == 0 {
+                    let _ = std::fs::remove_file(sr_marker());
+                }
+            }
+        };
+        injected_fault(sr.is_some())?;
         let mut generator = fg.as_mut().filter(|_| multiplier > 1);
         let count = if generator.is_some() && *primed { multiplier as usize } else { 1 };
 
@@ -509,28 +582,29 @@ impl Pipeline {
             transfer.upload(&source.rgba, &mut fg.current)?;
             for i in 0..count {
                 let from = if i + 1 < count {
-                    fg.run(i as u32 + 1, multiplier)?;
+                    fg.run(i as u32 + 1, multiplier).context("running frame generation")?;
                     &fg.output
                 } else {
                     &fg.current
                 };
                 let picture = match sr.as_mut() {
                     Some(sr) => {
-                        transfer.copy(from, &mut sr.input)?;
-                        sr.run()?;
-                        fetch(transfer, pool, &sr.output)?
+                        transfer.copy(from, &mut sr.input).context("copying into upscaling")?;
+                        sr.run().context("running upscaling")?;
+                        fetch(transfer, pool, &sr.output).context("reading from upscaling")?
                     }
                     None => fetch(transfer, pool, from)?,
                 };
                 emit(picture, i, count);
             }
             *primed = true;
+            survived();
             return Ok(());
         }
 
         if let Some(sr) = sr.as_mut() {
-            transfer.upload(&source.rgba, &mut sr.input)?;
-            sr.run()?;
+            transfer.upload(&source.rgba, &mut sr.input).context("copying into upscaling")?;
+            sr.run().context("running upscaling")?;
         }
         match generator {
             Some(fg) => {
@@ -540,7 +614,7 @@ impl Pipeline {
                     None => transfer.upload(&source.rgba, &mut fg.current)?,
                 }
                 for i in 1..count {
-                    fg.run(i as u32, multiplier)?;
+                    fg.run(i as u32, multiplier).context("running frame generation")?;
                     emit(fetch(transfer, pool, &fg.output)?, i - 1, count);
                 }
                 *primed = true;
@@ -552,6 +626,7 @@ impl Pipeline {
             None => source.clone(),
         };
         emit(real, count - 1, count);
+        survived();
         Ok(())
     }
 }
@@ -589,6 +664,7 @@ fn process(shared: Arc<Shared>) {
     if let Err(e) = &runtime {
         log::error!("NVIDIA runtime: {e:#}");
     }
+    SR_BLOCKED.store(sr_marker().exists(), Relaxed);
     let mut pipeline: Option<Pipeline> = None;
     let mut key = None;
     let mut delay = AutoDelay::default();
@@ -606,9 +682,10 @@ fn process(shared: Arc<Shared>) {
         let Some(Raw { picture, stamp, period, arrived }) = raw else { continue };
         let user = shared.settings.lock().unwrap().clone();
         let (w, h) = (picture.width, picture.height);
-        if asked != Some((user.ai_key(), user.multiplier)) {
+        let blocked = upscaling_blocked();
+        if asked != Some((user.ai_key(), user.multiplier, blocked)) {
             // A new choice cancels earlier reductions and earlier failures.
-            (asked, reduced, note, failures) = (Some((user.ai_key(), user.multiplier)), None, String::new(), 0);
+            (asked, reduced, note, failures) = (Some((user.ai_key(), user.multiplier, blocked)), None, String::new(), 0);
             costs.clear();
         }
         let s = reduced.clone().unwrap_or_else(|| user.clone());
@@ -631,7 +708,8 @@ fn process(shared: Arc<Shared>) {
             }
         };
         if GPU_BROKEN.load(Relaxed) {
-            plain("The GPU's AI processing crashed. Showing plain video: close CaptureBoost and open it again.".into());
+            let advice = if upscaling_blocked() { " Restarting keeps frame generation and leaves upscaling off." } else { "" };
+            plain(format!("The GPU's AI processing crashed. Showing plain video until you restart.{advice}"));
             continue;
         }
         if failures >= 4 {
@@ -651,7 +729,7 @@ fn process(shared: Arc<Shared>) {
             }
         }
         // The multiplier is not part of the key, so capping never reloads models.
-        let wanted = (s.ai_key(), w, h);
+        let wanted = (s.ai_key(), w, h, blocked);
         let loading = key != Some(wanted);
         // The playback delay is chosen from earlier frames, before this one is ready.
         let wait = delay.value();
@@ -718,11 +796,23 @@ fn process(shared: Arc<Shared>) {
                 }
             }
             Err(e) => {
-                log::error!("processing failed: {e:#}");
+                log::error!("processing failed ({w}x{h}, {s:?}): {e:#}");
                 failures += 1;
                 plain(format!("Processing failed: {e}"));
                 if fatal(&e) {
                     GPU_BROKEN.store(true, Relaxed);
+                    // Which step reports a GPU crash does not say which one caused it, so
+                    // upscaling is blocked whenever it was on: frame generation alone is the safer state.
+                    let upscaling = !upscaling_blocked() && (s.cleanup > 0 || fit_scale(s.scale, w, h) > 0);
+                    if upscaling {
+                        SR_BLOCKED.store(true, Relaxed);
+                        if let Err(e) = std::fs::write(sr_marker(), format!("{e:#}")) {
+                            log::error!("could not remember the crash: {e}");
+                        }
+                    } else if !upscaling_blocked() {
+                        // Upscaling was not on, so it is not to blame.
+                        let _ = std::fs::remove_file(sr_marker());
+                    }
                     // Destroying effects on a dead context can crash the process.
                     std::mem::forget(pipeline.take());
                 } else {
