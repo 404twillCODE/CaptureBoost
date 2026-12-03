@@ -22,8 +22,7 @@ fn complete(libs: &Path) -> bool {
 
 /// The folder with NVIDIA's DLLs, if it is already on this PC.
 pub fn find() -> Option<PathBuf> {
-    // Only this program's own checksummed download: leftovers from the earlier
-    // Python version are not trusted, as their version is unknown.
+    // Only this program's own checksummed download.
     Some(data_dir().join(r"nvvfx\libs")).filter(|d| complete(d))
 }
 

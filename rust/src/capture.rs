@@ -206,13 +206,7 @@ pub fn run(
             let mut rgba = Vec::new();
             if complete {
                 let bytes = std::slice::from_raw_parts(data, length as usize);
-                // Copy once, then swap in place: the compiler vectorises both.
-                rgba.reserve_exact(row * height as usize);
-                for y in 0..height as usize {
-                    let from = if stride < 0 { height as usize - 1 - y } else { y } * pitch;
-                    rgba.extend_from_slice(&bytes[from..from + row]);
-                }
-                bgrx_to_rgba(&mut rgba);
+                rgba = convert(bytes, row, height as usize, pitch, stride < 0);
             }
             buffer.Unlock()?;
             if complete {
@@ -229,6 +223,27 @@ pub fn run(
     }
 }
 
+/// Rows of BGRX, possibly bottom-up and padded, to tight top-down RGBA. Split over a few
+/// threads, as this is time added to every frame.
+fn convert(bytes: &[u8], row: usize, height: usize, pitch: usize, bottom_up: bool) -> Vec<u8> {
+    let mut rgba = vec![0u8; row * height];
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 4);
+    let rows = height.div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        for (n, part) in rgba.chunks_mut(rows * row.max(1)).enumerate() {
+            scope.spawn(move || {
+                for (i, out) in part.chunks_exact_mut(row).enumerate() {
+                    let y = n * rows + i;
+                    let from = if bottom_up { height - 1 - y } else { y } * pitch;
+                    out.copy_from_slice(&bytes[from..from + row]);
+                    bgrx_to_rgba(out);
+                }
+            });
+        }
+    });
+    rgba
+}
+
 fn bgrx_to_rgba(pixels: &mut [u8]) {
     for px in pixels.chunks_exact_mut(4) {
         let v = u32::from_le_bytes([px[0], px[1], px[2], px[3]]);
@@ -243,6 +258,15 @@ mod tests {
     fn hardware_id_leaves_out_the_serial_number() {
         let id = super::hardware_id(r"\\?\usb#vid_0fd9&pid_008b&mi_00#7&serial&0&0000#{e5323777}\global");
         assert_eq!(id, "usb vid_0fd9&pid_008b&mi_00");
+    }
+
+    #[test]
+    fn converts_padded_bottom_up_rows() {
+        // Seven rows of one pixel, two bytes of padding each.
+        let bytes: Vec<u8> = (0..7u8).flat_map(|y| [y, 0, 100, 0, 9, 9]).collect();
+        let out = super::convert(&bytes, 4, 7, 6, true);
+        let expected: Vec<u8> = (0..7u8).rev().flat_map(|y| [100, 0, y, 255]).collect();
+        assert_eq!(out, expected);
     }
 
     #[test]

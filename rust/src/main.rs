@@ -13,6 +13,11 @@ mod update;
 mod video;
 mod widgets;
 
+fn icon() -> eframe::egui::IconData {
+    // Compiled into the program, so a bad file would show up at the first start of any build.
+    eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default()
+}
+
 fn main() {
     diag::start_log();
     log::info!("--- CaptureBoost {} ---", env!("CARGO_PKG_VERSION"));
@@ -67,6 +72,7 @@ fn main() {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("CaptureBoost")
+            .with_icon(icon())
             .with_inner_size([1280.0, if flag("--tall") { 1180.0 } else { 760.0 }])
             .with_min_inner_size([720.0, 480.0]),
         vsync: ui::saved_vsync(),

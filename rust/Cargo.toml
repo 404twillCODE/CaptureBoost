@@ -1,6 +1,6 @@
 [package]
 name = "captureboost"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2021"
 
 [dependencies]
@@ -21,6 +21,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 version = "0.58"
 features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Media",
     "Win32_Media_MediaFoundation",
@@ -28,6 +29,9 @@ features = [
     "Win32_System_LibraryLoader",
     "Win32_UI_WindowsAndMessaging",
 ]
+
+[build-dependencies]
+winresource = "0.1"
 
 [profile.release]
 lto = "thin"

@@ -82,6 +82,7 @@ pub struct App {
     logged_status: String,
     logged_settings: Settings,
     logged_view: String,
+    hitched: Instant,
 }
 
 fn settings_path() -> PathBuf {
@@ -103,6 +104,7 @@ pub fn saved_vsync() -> bool {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, automation: Automation) -> App {
         theme(&cc.egui_ctx);
+        dark_title_bar(cc);
         let mut settings = load_settings();
         let devices = capture::devices();
         log::info!("capture devices: {devices:?}");
@@ -152,6 +154,7 @@ impl App {
             logged_status: String::new(),
             logged_settings: Settings::default(),
             logged_view: String::new(),
+            hitched: Instant::now(),
             automation,
         };
         if app.automation.fullscreen {
@@ -365,6 +368,21 @@ impl App {
             if view != self.logged_view {
                 log::info!("view: {view}");
                 self.logged_view = view;
+            }
+        }
+        // Stutters are over too quickly for the once-a-minute figures.
+        if self.hitched.elapsed().as_secs() >= 10 {
+            self.hitched = Instant::now();
+            let h = std::mem::take(&mut engine.shared.stats.lock().unwrap().hitches);
+            if h.late_input + h.late_output + h.repeated > 0 {
+                log::info!(
+                    "stutter, last 10 s: {} late captured frames (worst {:.0} ms), {} late shown frames (worst {:.0} ms), {} captured frames identical to the one before",
+                    h.late_input,
+                    h.worst_input,
+                    h.late_output,
+                    h.worst_output,
+                    h.repeated
+                );
             }
         }
         let status = engine.shared.status.lock().unwrap().clone();
@@ -739,7 +757,7 @@ impl App {
         let s = &mut self.settings;
         ui.horizontal_wrapped(|ui| {
             for (label, thirty, multiplier) in
-                [("30 → 60", true, 2), ("30 → 120", true, 4), ("60 → 120", false, 2), ("Lowest delay", false, 1)]
+                [("30 → 60", true, 2), ("30 → 90", true, 3), ("30 → 120", true, 4), ("60 → 120", false, 2), ("Lowest delay", false, 1)]
             {
                 let chosen = s.game_30 == thirty && s.multiplier == multiplier;
                 if ui.selectable_label(chosen, label).clicked() {
@@ -747,7 +765,18 @@ impl App {
                 }
             }
         });
-        switch(ui, "Game runs at 30 fps (drop repeated frames)", &mut s.game_30);
+        switch(ui, "30 fps game (drop repeats)", &mut s.game_30);
+        let (game_30, multiplier) = (s.game_30, s.multiplier);
+        let refresh = self.engine.as_ref().map_or(0, |e| e.shared.refresh.load(Relaxed));
+        let output = if game_30 { 30 } else { 60 } * multiplier;
+        // A screen that is not a multiple of the frame rate shows some frames longer than others.
+        if multiplier > 1 && refresh > 0 && (refresh + 1) % output > 2 {
+            caption(ui, &format!("{output} fps does not divide evenly into your {refresh} Hz screen, so motion can judder."));
+        }
+        let mode = self.engine.as_ref().map(|e| e.shared.modes.lock().unwrap().1.clone()).unwrap_or_default();
+        if game_30 && mode.contains("@ 30 fps") {
+            caption(ui, "Tip: pick a 60 fps capture mode above. At 30 fps the card can repeat or miss game frames.");
+        }
     }
 
     fn picture_settings(&mut self, ui: &mut egui::Ui) {
@@ -1052,6 +1081,24 @@ fn figures(s: &engine::Stats) -> String {
 
 fn card() -> egui::Frame {
     egui::Frame::new().fill(CARD).corner_radius(14.0).inner_margin(10.0).stroke(Stroke::new(1.0, LINE))
+}
+
+/// Paints the Windows title bar black so it runs into the picture. Windows 10 only gets dark mode.
+fn dark_title_bar(window: &impl raw_window_handle::HasWindowHandle) {
+    use raw_window_handle::RawWindowHandle;
+    use windows::Win32::Foundation::{BOOL, COLORREF, HWND};
+    use windows::Win32::Graphics::Dwm::*;
+    let Ok(handle) = window.window_handle() else { return };
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else { return };
+    let hwnd = HWND(handle.hwnd.get() as *mut _);
+    fn set<T>(hwnd: HWND, attribute: DWMWINDOWATTRIBUTE, value: T) {
+        // Older Windows refuses what it does not know, which is fine.
+        let _ = unsafe { DwmSetWindowAttribute(hwnd, attribute, &value as *const T as *const _, std::mem::size_of::<T>() as u32) };
+    }
+    set(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, BOOL(1));
+    set(hwnd, DWMWA_CAPTION_COLOR, COLORREF(0));
+    set(hwnd, DWMWA_BORDER_COLOR, COLORREF(0x0026_1e1c));
+    set(hwnd, DWMWA_TEXT_COLOR, COLORREF(0x00a8_a09c));
 }
 
 /// Refresh rate and height of the screen the window is on.

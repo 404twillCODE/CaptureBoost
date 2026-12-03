@@ -117,8 +117,22 @@ impl Series {
     }
 }
 
+/// Uneven moments since the log last took them.
+#[derive(Default)]
+pub struct Hitches {
+    /// Gaps over one and a half times the usual one.
+    pub late_input: u32,
+    pub late_output: u32,
+    /// Milliseconds.
+    pub worst_input: f64,
+    pub worst_output: f64,
+    /// Passed on although nothing changed: the game, card or a still screen repeated it.
+    pub repeated: u32,
+}
+
 #[derive(Default)]
 pub struct Stats {
+    pub hitches: Hitches,
     /// Milliseconds between frames.
     pub input_gap: Series,
     pub output_gap: Series,
@@ -182,7 +196,12 @@ impl Shared {
         {
             let mut stats = self.stats.lock().unwrap();
             if let Some(last) = stats.last_input.replace(now) {
-                stats.input_gap.push((now - last) * 1000.0);
+                let gap = (now - last) * 1000.0;
+                if gap > 1500.0 * clock.period && gap < 1000.0 {
+                    stats.hitches.late_input += 1;
+                    stats.hitches.worst_input = stats.hitches.worst_input.max(gap);
+                }
+                stats.input_gap.push(gap);
             }
         }
         let raw = Raw { picture: Arc::new(picture), stamp, period: clock.period, arrived };
@@ -260,7 +279,13 @@ impl Engine {
         let now = self.shared.now();
         let mut stats = self.shared.stats.lock().unwrap();
         if let Some(last) = stats.last_output.replace(now) {
-            stats.output_gap.push((now - last) * 1000.0);
+            let gap = (now - last) * 1000.0;
+            let usual = stats.output_gap.mean();
+            if usual > 0.0 && gap > 1.5 * usual && gap < 1000.0 {
+                stats.hitches.late_output += 1;
+                stats.hitches.worst_output = stats.hitches.worst_output.max(gap);
+            }
+            stats.output_gap.push(gap);
         }
         stats.delay.push((now - frame.stamp) * 1000.0);
         Some(frame)
@@ -325,6 +350,7 @@ fn capture_thread(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
         let signal = std::cell::Cell::new(1.0 / 60.0);
         let mut repeats = Repeats::default();
         let mut halved = false;
+        let mut previous: Vec<u8> = Vec::new();
         let listed = |modes: &[capture::Mode]| {
             log::info!("capture modes: {}", modes.iter().map(|m| m.label.as_str()).collect::<Vec<_>>().join(", "));
             let used = modes.iter().find(|m| m.label == mode).or_else(|| capture::preferred(modes));
@@ -351,6 +377,11 @@ fn capture_thread(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
             if every > 1.0 && !repeats.is_new(&rgba, time, signal.get() * every / 2.0) {
                 return;
             }
+            let sample: Vec<u8> = rgba.iter().skip(1).step_by(4 * 997).copied().collect();
+            if sample == previous {
+                shared.stats.lock().unwrap().hitches.repeated += 1;
+            }
+            previous = sample;
             shared.publish(Picture::new(rgba, width, height), &mut clock.borrow_mut(), arrived);
         });
         drop(owner);

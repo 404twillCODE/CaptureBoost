@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/img/logo.png" alt="CaptureBoost logo" width="96">
+
 # CaptureBoost
 
 **30 fps on your console, 60 or 120 on your screen.**
@@ -16,7 +18,7 @@ A small Windows capture card viewer with RTX frame generation, written in Rust. 
 
 - **Frame generation** 2x, 3x or 4x (RTX 40 and 50 series)
 - **Made for 30 fps games:** consoles send each frame twice, so repeats are dropped before generating
-- **Presets:** 30 → 60, 30 → 120, 60 → 120, lowest delay
+- **Presets:** 30 → 60, 30 → 90, 30 → 120, 60 → 120, lowest delay
 - **Optional AI upscaling** with RTX Video Super Resolution up to 4K, plus denoise and sharpen
 - **Live settings**, fullscreen, before/after compare and a performance overlay
 - **Sound passthrough** delayed to match the picture
