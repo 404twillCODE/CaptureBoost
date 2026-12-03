@@ -216,6 +216,8 @@ impl App {
             (u.release.clone(), u.note.clone(), u.busy, u.installed)
         };
         if installed {
+            // This runs every frame until the window closes: start the new copy once.
+            self.updates.lock().unwrap().installed = false;
             // Release the capture card before the new copy asks for it.
             self.audio = None;
             self.engine = None;

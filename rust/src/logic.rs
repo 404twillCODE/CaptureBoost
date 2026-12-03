@@ -132,14 +132,15 @@ pub struct Repeats {
 }
 
 impl Repeats {
-    /// `period` is the signal's frame time. A still picture is passed on every second frame.
+    /// `period` is half a game frame. A still picture is passed on every third.
     pub fn is_new(&mut self, rgba: &[u8], time: f64, period: f64) -> bool {
         // Every 97th pixel's green: enough to see motion, cheap enough for 4K.
         let sample: Vec<u8> = rgba.iter().skip(1).step_by(4 * 97).copied().collect();
         let since = self.taken.map_or(f64::MAX, |t| time - t);
         let moved = sample.len() != self.sample.len()
             || sample.iter().zip(&self.sample).filter(|(a, b)| a.abs_diff(**b) > 6).count() > sample.len() / 2000;
-        let new = (moved && since > 0.5 * period) || since > 1.75 * period;
+        // A game frame lasts two periods. The margins allow for uneven arrival.
+        let new = (moved && since > 1.3 * period) || since > 2.5 * period;
         if new {
             (self.sample, self.taken) = (sample, Some(time));
         }
@@ -265,7 +266,19 @@ mod tests {
         let taken: Vec<usize> = (0..12).filter(|&i| r.is_new(&vec![(i / 2 * 40) as u8; 40_000], i as f64 * p, p)).collect();
         assert_eq!(taken, vec![0, 2, 4, 6, 8, 10]);
         let still: Vec<usize> = (12..20).filter(|&i| r.is_new(&vec![200; 40_000], i as f64 * p, p)).collect();
-        assert_eq!(still, vec![12, 14, 16, 18]);
+        assert_eq!(still, vec![13, 16, 19]);
+    }
+
+    #[test]
+    fn a_60_fps_picture_is_halved_and_jitter_is_tolerated() {
+        let p = 1.0 / 60.0;
+        let mut r = Repeats::default();
+        let taken: Vec<usize> = (0..8).filter(|&i| r.is_new(&vec![(i * 30) as u8; 40_000], i as f64 * p, p)).collect();
+        assert_eq!(taken, vec![0, 2, 4, 6]);
+        let mut r = Repeats::default();
+        let jitter = [0.0, 0.004, -0.003, 0.005, -0.004, 0.0];
+        let taken = (0..6).filter(|&i| r.is_new(&vec![(i * 40) as u8; 40_000], i as f64 * 2.0 * p + jitter[i], p)).count();
+        assert_eq!(taken, 6);
     }
 
     #[test]

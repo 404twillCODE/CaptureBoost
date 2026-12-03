@@ -120,7 +120,7 @@ footer{margin-top:80px;border-top:1px solid var(--line);padding:30px 0 50px;colo
 <div class="stat"><small>On screen</small><strong id="fps"></strong></div>
 <div class="stat"><small>Delay in the PC</small><strong id="ms"></strong></div>
 </div>
-<p class="note">Delay measured on an RTX 5080 with an Elgato 4K S. 120 fps needs a 120 Hz or faster monitor. The 30 fps rows have not yet been verified during actual gameplay.</p></div>
+<p class="note">Delay measured on an RTX 5080 with an Elgato 4K S. 120 fps needs a 120 Hz or faster monitor. Delay for 30 fps games has not been measured during real gameplay yet, so none is shown.</p></div>
 <p class="note"><b>Frame generation makes motion smoother, not the controls faster.</b> A 30 fps game still reacts at 30 fps, and generating frames adds some delay.</p>
 <h2 style="margin-top:34px">Want a sharper picture too?</h2>
 <p class="sub">Upscaling is optional. With a 60 fps source, 1440p screens measured 16 ms (upscaling only) or 23 ms (with 2x). 4K screens measured about 19 ms or 26 ms.</p>
@@ -176,15 +176,15 @@ footer{margin-top:80px;border-top:1px solid var(--line);padding:30px 0 50px;colo
 </div>
 <script>
 const P={
-"30a":["30 → 120","4x","120 fps","about 33 ms"],"30b":["30 → 60","2x","60 fps","about 40 ms"],"30c":["Lowest delay + 30 fps switch","Off","30 fps","about 22 ms"],
+"30a":["30 → 120","4x","120 fps","not measured"],"30b":["30 → 60","2x","60 fps","not measured"],"30c":["Lowest delay + 30 fps switch","Off","30 fps","not measured"],
 "60a":["60 → 120","2x","120 fps","20 ms"],"60b":["60 → 120","2x","120 fps","20 ms"],"60c":["Lowest delay","Off","60 fps","11 ms"]};
 const pick={game:"30",goal:"a"};
 function show(){const v=P[pick.game+pick.goal];["pre","fg","fps","ms"].forEach((id,i)=>document.getElementById(id).textContent=v[i])}
 for(const id in pick)document.getElementById(id).onclick=e=>{const b=e.target.closest("button");if(!b)return;pick[id]=b.dataset.v;[...b.parentNode.children].forEach(x=>x.classList.toggle("on",x===b));show()};
 show();
 const bars=document.getElementById("bars");
-[["60 fps game, no AI",11.1],["60 fps game, 2x",19.8],["30 fps game, 4x",33],["30 fps game, 2x",40],["60 fps, upscaling to 1440p only",16.3],["60 fps, upscaling to 1440p + 2x",22.5]].forEach(([n,v])=>{
-bars.insertAdjacentHTML("beforeend",`<div class="bar"><span>${n}</span><div><i data-w="${v/45*100}"></i></div><em>${v} ms</em></div>`)});
+[["60 fps game, no AI",11.1],["60 fps game, 2x",19.8],["60 fps, upscaling to 1440p only",16.3],["60 fps, upscaling to 1440p + 2x",22.5]].forEach(([n,v])=>{
+bars.insertAdjacentHTML("beforeend",`<div class="bar"><span>${n}</span><div><i data-w="${v/25*100}"></i></div><em>${v} ms</em></div>`)});
 const seen=new IntersectionObserver(es=>es.forEach(e=>{if(!e.isIntersecting)return;e.target.classList.add("in");e.target.querySelectorAll("i[data-w]").forEach(i=>i.style.width=i.dataset.w+"%");seen.unobserve(e.target)}),{threshold:.08});
 document.querySelectorAll(".reveal").forEach(s=>seen.observe(s));
 </script>

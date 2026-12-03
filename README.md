@@ -38,12 +38,12 @@ Keys: `F` fullscreen, `S` settings, `P` performance, `C` compare, `M` mute, `Esc
 
 | Game | Preset | On screen | Delay in the PC |
 |---|---|---|---|
-| 30 fps | 30 → 120 | 120 fps | about 33 ms |
-| 30 fps | 30 → 60 | 60 fps | about 40 ms |
+| 30 fps | 30 → 120 | 120 fps | not measured yet |
+| 30 fps | 30 → 60 | 60 fps | not measured yet |
 | 60 fps | 60 → 120 | 120 fps | 20 ms |
 | 60 fps | Lowest delay | 60 fps | 11 ms |
 
-- The 30 fps rows have not yet been verified during actual gameplay, and 30 → 60 paced less evenly than 30 → 120 in testing.
+- Expect more delay with a 30 fps game than a 60 fps one: the app must wait for the next game frame, and those are twice as far apart.
 - Frame generation makes motion smoother, not controls faster: a 30 fps game still reacts at 30 fps.
 - 120 fps needs a 120 Hz or faster monitor.
 
