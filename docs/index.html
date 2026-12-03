@@ -94,6 +94,7 @@ footer{margin-top:80px;border-top:1px solid var(--line);padding:30px 0 50px;colo
 <div class="card"><h3>Performance overlay</h3><p>Frame rates, AI time, delay and skipped frames, with live graphs.</p></div>
 <div class="card"><h3>Sound that stays in sync</h3><p>Finds the card's sound input and delays it to match the picture. Volume, mute and manual offset.</p></div>
 <div class="card"><h3>Looks after itself</h3><p>If the GPU can't keep up, it lowers settings step by step and tells you.</p></div>
+<div class="card"><h3>Updates itself</h3><p>Tells you when a new version is out, shows the patch notes and installs it on one click.</p></div>
 <div class="card"><h3>Even frame pacing</h3><p>Frames are released on a timed schedule instead of whenever the GPU finishes.</p></div>
 </div>
 </section>
@@ -122,13 +123,14 @@ footer{margin-top:80px;border-top:1px solid var(--line);padding:30px 0 50px;colo
 <p class="note">Delay measured on an RTX 5080 with an Elgato 4K S. A slower GPU will be higher; try the next step down.</p></div>
 <p class="note"><b>Console outputs 120 Hz?</b> Choose the 1080p @ 120 capture mode with frame generation off. On the test PC, 1440p output ran at 120 fps with 15 ms.</p>
 <p class="note"><b>Capture card:</b> use an uncompressed mode (NV12 or YUY2, not MJPG) and a USB 3 port.</p>
+<p class="note"><b>Capture at 1080p unless you need more.</b> Larger captures take longer to prepare. Measured on the same PC: 1440p60 capture on a 1440p screen gave 16 ms without frame generation and 25 ms with 2x. 4K60 capture gave 26 ms without it, and with 2x it could not hold 60 fps (53 ms).</p>
 </section>
 
 <section id="delay" class="reveal">
 <h2>Where the delay goes</h2>
-<p class="sub">From the moment the capture device hands Windows a frame to the moment it is drawn. 1080p60 capture, 1440p screen, RTX 5080.</p>
+<p class="sub">From the app receiving a frame to the app drawing it. 1080p60 capture, 1440p screen, RTX 5080.</p>
 <div class="card" id="bars"></div>
-<p class="note">This is not console-to-screen delay: the card's own delay, the monitor's refresh and its response come on top. To compare apps fairly, film the console's screen and the app side by side in slow motion. Numbers shown by different apps often measure different things.</p>
+<p class="note">This is not console-to-screen delay: the card's own delay, Windows' format conversion before the app gets the frame, screen refresh and monitor response come on top. To compare apps fairly, film the console's screen and the app side by side in slow motion. Numbers shown by different apps often measure different things.</p>
 </section>
 
 <section class="reveal">
@@ -165,7 +167,7 @@ footer{margin-top:80px;border-top:1px solid var(--line);padding:30px 0 50px;colo
 <details><summary>Does frame generation add delay?</summary><p>Yes. It needs the next real frame before it can create the one in between. Use Lowest delay for competitive play, or your card's HDMI passthrough.</p></details>
 <details><summary>Why does upscaling look subtle?</summary><p>If the source already matches your screen there is little to gain. Upscaling helps most when the capture is smaller than the screen. Use Compare to check.</p></details>
 <details><summary>Something is wrong</summary><p>Press Self-test in Settings, then Open log folder. The log is at <code>%LOCALAPPDATA%\CaptureBoost\captureboost.log</code>. It lists device names, so read it before posting it in a public issue.</p></details>
-<details><summary>What does it send over the internet?</summary><p>The only network request in CaptureBoost's code is the one-time download from pypi.nvidia.com. Video and sound are not recorded or uploaded.</p></details>
+<details><summary>What does it send over the internet?</summary><p>It downloads NVIDIA's files once from pypi.nvidia.com, and asks GitHub for the latest version when it starts (you can switch that off). An update is downloaded only when you press Install. Video and sound are not recorded or uploaded.</p></details>
 <details><summary>How do I uninstall?</summary><p>Delete the exe and <code>%LOCALAPPDATA%\CaptureBoost</code>.</p></details>
 </section>
 

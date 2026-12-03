@@ -20,6 +20,7 @@ A small Windows viewer written in Rust. Change anything while you watch.
 - **Live settings**, fullscreen, before/after compare and a performance overlay
 - **Sound passthrough** delayed to match the picture
 - **Automatic step-down** when the GPU can't keep up
+- **In-app updates** with patch notes (it asks GitHub at start; can be switched off)
 
 ## Quick start
 
@@ -45,8 +46,9 @@ For a 1080p60 capture, measured on an RTX 5080 with an Elgato 4K S:
 
 - Console outputs 120 Hz: use the 1080p @ 120 mode with frame generation off (1440p output, 15 ms).
 - Use an uncompressed capture mode (NV12 or YUY2, not MJPG) on a USB 3 port.
+- Capture at 1080p unless you need more. On the same PC, 1440p60 capture gave 16 ms without frame generation and 25 ms with 2x; 4K60 capture gave 26 ms, and with 2x it could not hold 60 fps (53 ms).
 
-**About the delay figure:** it runs from the capture device handing over a frame to that frame being drawn. The card's own delay and the monitor come on top. Other apps may measure something different, so compare with a slow-motion video of the console's screen next to the app. No side-by-side comparison with other viewers has been done.
+**About the delay figure:** it runs from the app receiving a frame to the app drawing it. The card's own delay, Windows' format conversion, screen refresh and the monitor come on top. Other apps may measure something different, so compare with a slow-motion video of the console's screen next to the app. No side-by-side comparison with other viewers has been done.
 
 ## Requirements
 
@@ -71,7 +73,7 @@ cd rust
 cargo build --release
 ```
 
-The exe is `rust\target\release\captureboost.exe`. Pushing a tag such as `v0.3.0` makes GitHub Actions test, build and create a release.
+The exe is `rust\target\release\captureboost.exe`. To publish an update: raise `version` in `rust/Cargo.toml`, run `cargo build`, edit `RELEASE_NOTES.md`, commit, then push a matching tag such as `v0.3.1`. GitHub Actions builds the release, and installed copies offer it.
 
 ## Credits and legal
 

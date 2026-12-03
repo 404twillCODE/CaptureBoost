@@ -4,7 +4,7 @@ use crate::engine::{Engine, TEST_PATTERN};
 use crate::logic::*;
 use crate::video::Video;
 use crate::widgets::*;
-use crate::{audio, capture, install};
+use crate::{audio, capture, install, update};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Id, Rect, RichText, Sense, Stroke, ViewportCommand};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
@@ -27,6 +27,8 @@ pub struct Automation {
     pub demo: bool,
     /// Change settings every few seconds while running (nothing is saved).
     pub cycle: bool,
+    pub self_test: bool,
+    pub example_update: bool,
 }
 
 #[derive(Default)]
@@ -38,7 +40,19 @@ struct Download {
     running: bool,
 }
 
+#[derive(Default)]
+struct Updates {
+    release: Option<update::Release>,
+    /// What the last check or install has to say.
+    note: String,
+    busy: bool,
+    installed: bool,
+}
+
 pub struct App {
+    updates: Arc<Mutex<Updates>>,
+    show_update: bool,
+    offered: bool,
     settings: Settings,
     automation: Automation,
     engine: Option<Engine>,
@@ -102,6 +116,9 @@ impl App {
         settings.show_stats |= automation.stats_open;
         let compare = automation.compare;
         let mut app = App {
+            updates: Default::default(),
+            show_update: false,
+            offered: false,
             settings,
             engine: None,
             libs: install::find(),
@@ -130,7 +147,125 @@ impl App {
             cc.egui_ctx.send_viewport_cmd(ViewportCommand::Fullscreen(true));
         }
         app.start_engine(&cc.egui_ctx);
+        if app.automation.example_update {
+            app.updates.lock().unwrap().release = Some(update::Release::example());
+        } else if app.settings.check_updates && app.automation.bench.is_none() && app.automation.screenshot.is_none() {
+            app.check_for_update(&cc.egui_ctx);
+        }
         app
+    }
+
+    fn check_for_update(&self, ctx: &egui::Context) {
+        let state = self.updates.clone();
+        let ctx = ctx.clone();
+        {
+            let mut u = state.lock().unwrap();
+            if u.busy {
+                return;
+            }
+            (u.busy, u.note) = (true, "Checking...".into());
+        }
+        std::thread::spawn(move || {
+            let result = update::latest();
+            let mut u = state.lock().unwrap();
+            u.busy = false;
+            match result {
+                Ok(r) => {
+                    u.note = if r.is_newer() {
+                        format!("Version {} is available", r.tag_name)
+                    } else {
+                        "You have the latest version".into()
+                    };
+                    u.release = Some(r);
+                }
+                Err(e) => {
+                    log::error!("update check: {e:#}");
+                    u.note = format!("Update check failed: {e}");
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn install_update(&self, release: update::Release, ctx: &egui::Context) {
+        let state = self.updates.clone();
+        let ctx = ctx.clone();
+        {
+            let mut u = state.lock().unwrap();
+            (u.busy, u.note) = (true, "Downloading the update...".into());
+        }
+        std::thread::spawn(move || {
+            let result = update::install(&release);
+            let mut u = state.lock().unwrap();
+            u.busy = false;
+            match result {
+                Ok(()) => u.installed = true,
+                Err(e) => {
+                    log::error!("update: {e:#}");
+                    u.note = format!("Update failed: {e:#}");
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    /// Patch notes, and the button that installs a newer version.
+    fn update_window(&mut self, ctx: &egui::Context) {
+        let (release, note, busy, installed) = {
+            let u = self.updates.lock().unwrap();
+            (u.release.clone(), u.note.clone(), u.busy, u.installed)
+        };
+        if installed {
+            // Release the capture card before the new copy asks for it.
+            self.audio = None;
+            self.engine = None;
+            if let Err(e) = update::restart() {
+                log::error!("restart after update: {e:#}");
+            }
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        }
+        let Some(release) = release else { return };
+        // Offer a newer version once per start.
+        if release.is_newer() && !self.offered {
+            (self.offered, self.show_update) = (true, true);
+        }
+        let t = ctx.animate_bool_with_time(Id::new("update"), self.show_update, 0.2);
+        if t <= 0.0 {
+            return;
+        }
+        egui::Area::new(Id::new("update window"))
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, (1.0 - t) * 24.0))
+            .order(egui::Order::Tooltip)
+            .show(ctx, |ui| {
+                ui.set_opacity(t);
+                card().inner_margin(20.0).show(ui, |ui| {
+                    ui.set_width(420.0);
+                    let newer = release.is_newer();
+                    let title = if newer { "Update available" } else { "What's new" };
+                    ui.label(RichText::new(title).size(20.0).strong());
+                    caption(ui, &format!("{}  (you have v{})", release.tag_name, update::VERSION));
+                    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                        for line in release.body.as_deref().unwrap_or("No notes.").lines() {
+                            match line.strip_prefix("## ") {
+                                Some(head) => ui.label(RichText::new(head).strong()),
+                                None => ui.label(line.replace("- ", "•  ").replace("**", "")),
+                            };
+                        }
+                    });
+                    if busy || note.starts_with("Update failed") {
+                        caption(ui, &note);
+                    }
+                    ui.horizontal(|ui| {
+                        if newer && ui.add_enabled(!busy, egui::Button::new("Install and restart")).clicked() {
+                            self.install_update(release.clone(), ctx);
+                        }
+                        if ui.button(if newer { "Later" } else { "Close" }).clicked() {
+                            self.show_update = false;
+                        }
+                    });
+                });
+            });
     }
 
     fn start_engine(&mut self, ctx: &egui::Context) {
@@ -328,7 +463,7 @@ impl App {
                     if let Some(a) = &self.audio {
                         caption(ui, &format!("Sound buffer: {:.0} ms", a.buffered_ms()));
                     }
-                    caption(ui, "Measured inside this PC, not console to screen.");
+                    caption(ui, "From receiving a frame to drawing it, not console to screen.");
                 });
             });
     }
@@ -402,6 +537,21 @@ impl App {
                         heading(ui, "Display");
                         switch(ui, "VSync (after restart)", &mut self.settings.vsync);
                         switch(ui, "Lower settings if the GPU is too slow", &mut self.settings.auto_reduce);
+
+                        heading(ui, "Updates");
+                        switch(ui, "Check for updates at start", &mut self.settings.check_updates);
+                        ui.horizontal(|ui| {
+                            if ui.button("Check now").clicked() {
+                                self.offered = false;
+                                self.check_for_update(ctx);
+                            }
+                            let known = self.updates.lock().unwrap().release.is_some();
+                            if ui.add_enabled(known, egui::Button::new("Patch notes")).clicked() {
+                                self.show_update = true;
+                            }
+                        });
+                        let note = self.updates.lock().unwrap().note.clone();
+                        caption(ui, &format!("Version {}. {note}", update::VERSION));
 
                         heading(ui, "Help");
                         ui.horizontal(|ui| {
@@ -660,6 +810,11 @@ impl App {
 
     fn automate(&mut self, ctx: &egui::Context) {
         let elapsed = self.started.elapsed().as_secs_f64();
+        if self.automation.self_test && elapsed > 6.0 {
+            self.automation.self_test = false;
+            println!("--- self-test started");
+            self.run_self_test(ctx);
+        }
         let step = (elapsed / 6.0) as u64;
         if self.automation.cycle && step != self.cycled {
             self.cycled = step;
@@ -789,6 +944,7 @@ impl eframe::App for App {
         self.notices(ctx);
         self.toolbar(ctx, if self.show_settings { 0.0 } else { alpha });
         self.settings_panel(ctx);
+        self.update_window(ctx);
         // Keeps the figures and the fade timer moving even if no video arrives.
         ctx.request_repaint_after(Duration::from_millis(250));
     }

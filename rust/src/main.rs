@@ -8,6 +8,7 @@ mod install;
 mod logic;
 mod nv;
 mod ui;
+mod update;
 mod video;
 mod widgets;
 
@@ -94,7 +95,10 @@ fn main() {
         fullscreen: flag("--fullscreen"),
         demo: flag("--demo"),
         cycle: flag("--cycle"),
+        self_test: flag("--run-self-test"),
+        example_update: flag("--example-update"),
     };
+    update::clean_up();
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("CaptureBoost")

@@ -30,6 +30,7 @@ pub struct Settings {
     pub volume: u32,
     pub mute: bool,
     pub show_stats: bool,
+    pub check_updates: bool,
 }
 
 impl Default for Settings {
@@ -51,6 +52,7 @@ impl Default for Settings {
             volume: 100,
             mute: false,
             show_stats: false,
+            check_updates: true,
         }
     }
 }
