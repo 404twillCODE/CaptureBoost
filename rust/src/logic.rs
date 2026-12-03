@@ -132,6 +132,9 @@ pub fn fill_screen(screen: u32, source: u32) -> usize {
 pub struct Repeats {
     sample: Vec<u8>,
     taken: Option<f64>,
+    /// The last frame was passed on for being overdue, although it did differ from the one
+    /// before: a change too small to count as movement.
+    pub quiet: bool,
 }
 
 impl Repeats {
@@ -144,6 +147,7 @@ impl Repeats {
             || sample.iter().zip(&self.sample).filter(|(a, b)| a.abs_diff(**b) > 6).count() > sample.len() / 2000;
         // A game frame lasts two periods. The margins allow for uneven arrival.
         let new = (moved && since > 1.3 * period) || since > 2.5 * period;
+        self.quiet = new && !moved && sample != self.sample;
         if new {
             (self.sample, self.taken) = (sample, Some(time));
         }
@@ -153,6 +157,31 @@ impl Repeats {
 
 /// The furthest a smoothed time may fall behind the real arrival, in seconds.
 const MAX_LAG: f64 = 0.008;
+
+/// What the capture device delivers, before any frame is dropped. For the log only: it tells
+/// a frame lost on the way from one the source itself held.
+#[derive(Default)]
+pub struct Cadence {
+    sample: Vec<u8>,
+    last: Option<f64>,
+    run: u32,
+}
+
+impl Cadence {
+    /// `period` is one signal frame. Returns (arrived late, a picture just ended after being
+    /// sent `hold` times or more).
+    pub fn feed(&mut self, sample: &[u8], time: f64, period: f64, hold: u32) -> (bool, bool) {
+        let late = self.last.replace(time).is_some_and(|t| time - t > 1.5 * period);
+        if sample == self.sample.as_slice() {
+            self.run += 1;
+            return (late, false);
+        }
+        let held = self.run >= hold;
+        self.run = 1;
+        self.sample = sample.to_vec();
+        (late, held)
+    }
+}
 
 /// Smooths frame arrival times, which jitter with USB and scheduling. Times are seconds.
 pub struct SourceClock {
@@ -315,6 +344,40 @@ mod tests {
         }
         assert!(worst < 0.009, "stamps fell {:.0} ms behind", worst * 1000.0);
         assert!((c.period - p).abs() < 0.002);
+    }
+
+    #[test]
+    fn cadence_tells_a_lost_frame_from_a_held_one() {
+        let p = 1.0 / 60.0;
+        let mut c = Cadence::default();
+        // (picture, signal slot): 2 3 | held three times, then one slot never arrives.
+        let frames = [(1, 0), (1, 1), (2, 2), (2, 3), (2, 4), (3, 5), (3, 6), (4, 8), (4, 9)];
+        let seen: Vec<(bool, bool)> = frames.iter().map(|&(v, slot)| c.feed(&[v], slot as f64 * p, p, 3)).collect();
+        assert_eq!(seen.iter().filter(|s| s.0).count(), 1);
+        assert_eq!(seen.iter().filter(|s| s.1).count(), 1);
+        assert!(seen[5].1 && seen[7].0);
+    }
+
+    #[test]
+    fn a_change_too_small_to_see_is_reported_as_quiet() {
+        let p = 1.0 / 60.0;
+        let mut r = Repeats::default();
+        let still = vec![10u8; 400_000];
+        assert!(r.is_new(&still, 0.0, p));
+        let mut faint = still.clone();
+        faint[1] = 12; // below the movement threshold, but not the same picture
+        assert!(!r.is_new(&faint, 2.0 * p, p));
+        assert!(r.is_new(&faint, 3.0 * p, p) && r.quiet);
+    }
+
+    /// Records how the filter behaves today, so a later change to it is deliberate.
+    #[test]
+    fn after_one_odd_frame_new_pictures_are_taken_on_their_second_copy() {
+        let p = 1.0 / 60.0;
+        let mut r = Repeats::default();
+        let pictures = [1, 1, 1, 2, 3, 3, 4, 4];
+        let taken: Vec<usize> = (0..8).filter(|&i| r.is_new(&vec![pictures[i] * 40; 40_000], i as f64 * p, p)).collect();
+        assert_eq!(taken, vec![0, 3, 5, 7]);
     }
 
     #[test]

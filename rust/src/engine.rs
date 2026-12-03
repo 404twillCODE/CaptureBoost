@@ -128,6 +128,13 @@ pub struct Hitches {
     pub worst_output: f64,
     /// Passed on although nothing changed: the game, card or a still screen repeated it.
     pub repeated: u32,
+    /// Frames from the device before any are dropped, and how many of those came late.
+    pub raw: u32,
+    pub raw_late: u32,
+    /// Pictures the source sent for longer than one of its game frames.
+    pub held: u32,
+    /// Passed on for being overdue although it differed: movement too small to notice.
+    pub quiet: u32,
 }
 
 #[derive(Default)]
@@ -197,7 +204,7 @@ impl Shared {
             let mut stats = self.stats.lock().unwrap();
             if let Some(last) = stats.last_input.replace(now) {
                 let gap = (now - last) * 1000.0;
-                if gap > 1500.0 * clock.period && gap < 1000.0 {
+                if gap > 1250.0 * clock.period && gap < 1000.0 {
                     stats.hitches.late_input += 1;
                     stats.hitches.worst_input = stats.hitches.worst_input.max(gap);
                 }
@@ -351,6 +358,7 @@ fn capture_thread(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
         let mut repeats = Repeats::default();
         let mut halved = false;
         let mut previous: Vec<u8> = Vec::new();
+        let mut cadence = Cadence::default();
         let listed = |modes: &[capture::Mode]| {
             log::info!("capture modes offered: {}", modes.len());
             let used = modes.iter().find(|m| m.label == mode).or_else(|| capture::preferred(modes));
@@ -374,10 +382,19 @@ fn capture_thread(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
                 *clock.borrow_mut() = SourceClock::new(signal.get() * every);
             }
             let time = shared.now();
-            if every > 1.0 && !repeats.is_new(&rgba, time, signal.get() * every / 2.0) {
+            let sample: Vec<u8> = rgba.iter().skip(1).step_by(4 * 997).copied().collect();
+            let (late, held) = cadence.feed(&sample, time, signal.get(), every as u32 + 1);
+            let new = every <= 1.0 || repeats.is_new(&rgba, time, signal.get() * every / 2.0);
+            {
+                let hitches = &mut shared.stats.lock().unwrap().hitches;
+                hitches.raw += 1;
+                hitches.raw_late += late as u32;
+                hitches.held += held as u32;
+                hitches.quiet += (every > 1.0 && repeats.quiet) as u32;
+            }
+            if !new {
                 return;
             }
-            let sample: Vec<u8> = rgba.iter().skip(1).step_by(4 * 997).copied().collect();
             if sample == previous {
                 shared.stats.lock().unwrap().hitches.repeated += 1;
             }

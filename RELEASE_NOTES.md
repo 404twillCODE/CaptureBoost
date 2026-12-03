@@ -1,4 +1,3 @@
-## What's new in 0.3.6
+## What's new in 0.3.7
 
-- **Natural look** for AI upscaling, on by default: uses NVIDIA's model meant for clean sources such as a capture card. Switch it off to get the previous look. It can take a little longer per frame, mostly at High and Ultra.
-- Copied logs keep more history.
+- The log now shows where a stutter starts: a frame the capture device delivered late, a picture the game held, or movement too small for the 30 fps filter to notice. Late frames are also counted more fully, so the numbers may look higher than before. Playback is unchanged.

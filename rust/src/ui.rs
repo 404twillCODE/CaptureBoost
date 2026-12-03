@@ -374,14 +374,18 @@ impl App {
         if self.hitched.elapsed().as_secs() >= 10 {
             self.hitched = Instant::now();
             let h = std::mem::take(&mut engine.shared.stats.lock().unwrap().hitches);
-            if h.late_input + h.late_output + h.repeated > 0 {
+            if h.late_input + h.late_output + h.repeated + h.raw_late + h.quiet > 0 {
                 log::info!(
-                    "stutter, last 10 s: {} late captured frames (worst {:.0} ms), {} late shown frames (worst {:.0} ms), {} captured frames identical to the one before",
+                    "stutter, last 10 s: {} late captured frames (worst {:.0} ms), {} late shown frames (worst {:.0} ms), {} captured frames identical to the one before; from the device: {} frames, {} late, {} pictures held too long, {} taken on small movement",
                     h.late_input,
                     h.worst_input,
                     h.late_output,
                     h.worst_output,
-                    h.repeated
+                    h.repeated,
+                    h.raw,
+                    h.raw_late,
+                    h.held,
+                    h.quiet
                 );
             }
         }
