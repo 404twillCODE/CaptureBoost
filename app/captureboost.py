@@ -177,7 +177,6 @@ class Pipeline:
                 if out_h > 4320:
                     raise RuntimeError("output would exceed 4320p")
                 sr = nvvfx.VideoSuperRes(quality=nvvfx.VideoSuperRes.QualityLevel[self.quality])
-                sr.input_width, sr.input_height = w, h
                 sr.output_width, sr.output_height = out_w, out_h
                 sr.load()
                 self.sr = sr
@@ -485,8 +484,8 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                         handlers=[logging.FileHandler(LOG_FILE, encoding="utf-8"), logging.StreamHandler()])
     if "--selftest" in sys.argv:
-        self_test()
-        return
+        result = self_test()
+        sys.exit(1 if "FAILED" in result.upper() else 0)
     while True:
         cfg = None
         try:

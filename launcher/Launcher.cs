@@ -92,9 +92,9 @@ static class Launcher
         Step(uv, "venv \"" + env + "\" --python 3.12 --managed-python", root);
         string pip = "pip install --python \"" + python + "\" ";
         Step(uv, pip + "torch==2.11.0+cu128 --index-url https://download.pytorch.org/whl/cu128", root);
-        Step(uv, pip + "\"nvidia-vfx @ " + NvvfxWheel + "\" torch==2.11.0+cu128 av numpy glfw PyOpenGL sounddevice", root);
+        Step(uv, pip + "\"nvidia-vfx @ " + NvvfxWheel + "\" av numpy glfw PyOpenGL sounddevice", root);
         // Only mark the install as done if everything imports and sees the GPU.
-        Step(python, "-c \"import tkinter, av, glfw, OpenGL.GL, sounddevice, torch, nvvfx; "
+        Step(python, "-c \"import tkinter, av, glfw, OpenGL.GL, sounddevice, torch, nvvfx; tkinter.Tcl(); "
             + "assert torch.cuda.is_available(), 'No CUDA GPU or driver too old'\"", root);
         return true;
     }
