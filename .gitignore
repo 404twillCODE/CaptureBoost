@@ -1,3 +1,4 @@
 dist/
 obj/
 __pycache__/
+rust/target/

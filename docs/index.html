@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CaptureBoost: capture card viewer with RTX upscaling and frame generation</title>
+<meta name="description" content="A small, simple Windows viewer for capture cards with NVIDIA RTX Video Super Resolution and frame generation, written in Rust.">
+<meta property="og:title" content="CaptureBoost">
+<meta property="og:description" content="Your capture card, upscaled and smoothed on your RTX GPU.">
+<meta property="og:image" content="https://404twillcode.github.io/CaptureBoost/img/watch.png">
+<style>
+:root{--bg:#08090c;--card:#0f1117;--raised:#212530;--line:#2c313e;--text:#ebeef5;--muted:#8f96a6;--accent:#84cc16}
+*{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth}
+body{background:var(--bg);color:var(--text);font:16px/1.65 "Segoe UI",system-ui,sans-serif;overflow-x:hidden}
+a{color:var(--accent);text-decoration:none}
+.wrap{max-width:1060px;margin:0 auto;padding:0 22px}
+nav{position:sticky;top:0;z-index:9;background:rgba(8,9,12,.82);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+nav .wrap{display:flex;gap:22px;align-items:center;height:58px;font-size:14px;overflow-x:auto;white-space:nowrap}
+nav b{margin-right:auto;font-size:16px;display:flex;align-items:center;gap:9px}
+nav a{color:var(--muted)}nav a:hover{color:var(--text)}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--accent);box-shadow:0 0 14px var(--accent)}
+header{text-align:center;padding:92px 0 40px;position:relative}
+header::before{content:"";position:absolute;inset:-200px 0 auto;height:620px;background:radial-gradient(closest-side,rgba(132,204,22,.17),transparent);z-index:-1}
+h1{font-size:clamp(34px,6vw,64px);line-height:1.08;letter-spacing:-.025em;margin-bottom:18px}
+h1 span{color:var(--accent)}
+.lead{color:var(--muted);font-size:19px;max-width:640px;margin:0 auto 30px}
+.btn{display:inline-block;padding:12px 24px;border-radius:11px;font-weight:600;margin:5px;transition:transform .15s,box-shadow .15s}
+.btn:hover{transform:translateY(-2px)}
+.primary{background:var(--accent);color:#0c1404}.primary:hover{box-shadow:0 8px 30px rgba(132,204,22,.35)}
+.ghost{background:var(--raised);color:var(--text)}
+.shot{border:1px solid var(--line);border-radius:14px;width:100%;display:block;box-shadow:0 30px 80px rgba(0,0,0,.6)}
+section{padding:68px 0 0}
+h2{font-size:30px;letter-spacing:-.015em;margin-bottom:8px}
+.sub{color:var(--muted);margin-bottom:28px;max-width:700px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;transition:border-color .2s,transform .2s}
+.grid .card:hover{border-color:var(--accent);transform:translateY(-3px)}
+.card h3{font-size:16px;margin-bottom:5px}.card p{color:var(--muted);font-size:14.5px}
+.tabs{display:inline-flex;background:var(--raised);border-radius:11px;padding:4px;margin:0 12px 14px 0;flex-wrap:wrap}
+.tabs button{border:0;background:none;color:var(--muted);font:inherit;font-size:14px;padding:7px 18px;border-radius:8px;cursor:pointer;transition:.18s}
+.tabs button.on{background:var(--accent);color:#0c1404;font-weight:600}
+.result{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px}
+.stat{background:var(--raised);border-radius:11px;padding:14px 16px}
+.stat small{display:block;color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.07em}
+.stat strong{font-size:24px}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:14.5px;min-width:520px}
+th,td{text-align:left;padding:11px 12px;border-bottom:1px solid var(--line)}
+th{color:var(--muted);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.06em}
+.bar{display:grid;grid-template-columns:minmax(150px,250px) 1fr 62px;gap:12px;align-items:center;margin:10px 0;font-size:14px}
+.bar i{display:block;height:10px;border-radius:6px;background:var(--accent);width:0;transition:width .9s cubic-bezier(.2,.8,.2,1)}
+.bar em{font-style:normal;color:var(--muted);text-align:right}
+.flow{display:flex;flex-wrap:wrap;gap:10px;align-items:stretch}
+.flow div{flex:1 1 150px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;font-size:14px}
+.flow div b{display:block;color:var(--accent)}
+ol{padding-left:20px}li{margin:7px 0}
+kbd{background:var(--raised);border:1px solid var(--line);border-bottom-width:3px;border-radius:6px;padding:1px 9px;font:13px Consolas,monospace}
+details{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 18px;margin-bottom:10px}
+summary{cursor:pointer;font-weight:600}details p{color:var(--muted);margin-top:9px}
+code{background:var(--raised);border-radius:5px;padding:1px 6px;font-size:13.5px;word-break:break-all}
+.note{color:var(--muted);font-size:13.5px;margin-top:14px}
+footer{margin-top:80px;border-top:1px solid var(--line);padding:30px 0 50px;color:var(--muted);font-size:13px}
+.reveal{opacity:0;transform:translateY(18px);transition:opacity .6s,transform .6s}.reveal.in{opacity:1;transform:none}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
+@media (max-width:520px){.bar{grid-template-columns:1fr 62px}.bar span{grid-column:1/-1}}
+</style>
+<noscript><style>.reveal{opacity:1;transform:none}</style></noscript>
+</head>
+<body>
+<nav><div class="wrap"><b><span class="dot"></span>CaptureBoost</b>
+<a href="#features">Features</a><a href="#settings">Best settings</a><a href="#delay">Delay</a><a href="#install">Install</a><a href="#faq">FAQ</a>
+<a href="https://github.com/404twillCODE/CaptureBoost">GitHub</a></div></nav>
+
+<div class="wrap">
+<header>
+<h1>Your capture card,<br><span>sharper and smoother.</span></h1>
+<p class="lead">One small Windows app that shows your capture card live, upscaled and frame-generated on your RTX GPU. Change anything while you watch.</p>
+<a class="btn primary" href="https://github.com/404twillCODE/CaptureBoost/releases">Download for Windows</a>
+<a class="btn ghost" href="https://github.com/404twillCODE/CaptureBoost">View the source</a>
+<p class="note">Free · written in Rust · no Python, no installer · RTX GPU required</p>
+</header>
+<img class="shot" src="img/watch.png" alt="CaptureBoost showing its test pattern with the control bar">
+<p class="note">Screenshots use the app's built-in test pattern.</p>
+
+<section id="features" class="reveal">
+<h2>Everything while the video keeps playing</h2>
+<p class="sub">The picture fills the window. Controls fade away until you move the mouse.</p>
+<div class="grid">
+<div class="card"><h3>RTX Video Super Resolution</h3><p>AI upscaling from 1.33x to 4x, up to 4K output, in four quality levels. Denoise or sharpen at native resolution.</p></div>
+<div class="card"><h3>Frame generation</h3><p>2x, 3x or 4x with NVIDIA Video Frame Generation on RTX 40 and 50 series.</p></div>
+<div class="card"><h3>One-click presets</h3><p>Reads your screen and capture resolution, then offers Smooth or Lowest delay.</p></div>
+<div class="card"><h3>Live compare</h3><p>Drag a line across the picture to see the original against the enhanced image.</p></div>
+<div class="card"><h3>Performance overlay</h3><p>Frame rates, AI time, delay and skipped frames, with live graphs.</p></div>
+<div class="card"><h3>Sound that stays in sync</h3><p>Finds the card's sound input and delays it to match the picture. Volume, mute and manual offset.</p></div>
+<div class="card"><h3>Looks after itself</h3><p>If the GPU can't keep up, it lowers settings step by step and tells you.</p></div>
+<div class="card"><h3>Even frame pacing</h3><p>Frames are released on a timed schedule instead of whenever the GPU finishes.</p></div>
+</div>
+</section>
+
+<section class="reveal">
+<h2>Settings</h2><p class="sub">Slides in over the video.</p>
+<img class="shot" src="img/settings.png" alt="Settings panel" loading="lazy">
+</section>
+<section class="reveal">
+<h2>Performance and compare</h2><p class="sub">Press <kbd>P</kbd> or <kbd>C</kbd>.</p>
+<div class="grid"><img class="shot" src="img/perf.png" alt="Performance overlay" loading="lazy"><img class="shot" src="img/compare.png" alt="Compare view" loading="lazy"></div>
+</section>
+
+<section id="settings" class="reveal">
+<h2>Best settings for your setup</h2>
+<p class="sub">Pick your screen and what matters most. These assume a 1080p60 capture, the usual console setup.</p>
+<div class="tabs" id="screen"><button data-v="1080" class="on">1080p screen</button><button data-v="1440">1440p screen</button><button data-v="2160">4K screen</button></div>
+<div class="tabs" id="goal"><button data-v="smooth" class="on">Smooth</button><button data-v="fast">Lowest delay</button></div>
+<div class="card"><div class="result">
+<div class="stat"><small>Upscaling</small><strong id="up"></strong></div>
+<div class="stat"><small>Quality</small><strong id="q"></strong></div>
+<div class="stat"><small>Frame generation</small><strong id="fg"></strong></div>
+<div class="stat"><small>Output</small><strong id="fps"></strong></div>
+<div class="stat"><small>Delay in the PC</small><strong id="ms"></strong></div>
+</div>
+<p class="note">Delay measured on an RTX 5080 with an Elgato 4K S. A slower GPU will be higher; try the next step down.</p></div>
+<p class="note"><b>Console outputs 120 Hz?</b> Choose the 1080p @ 120 capture mode with frame generation off. On the test PC, 1440p output ran at 120 fps with 15 ms.</p>
+<p class="note"><b>Capture card:</b> use an uncompressed mode (NV12 or YUY2, not MJPG) and a USB 3 port.</p>
+</section>
+
+<section id="delay" class="reveal">
+<h2>Where the delay goes</h2>
+<p class="sub">From the moment the capture device hands Windows a frame to the moment it is drawn. 1080p60 capture, 1440p screen, RTX 5080.</p>
+<div class="card" id="bars"></div>
+<p class="note">This is not console-to-screen delay: the card's own delay, the monitor's refresh and its response come on top. To compare apps fairly, film the console's screen and the app side by side in slow motion. Numbers shown by different apps often measure different things.</p>
+</section>
+
+<section class="reveal">
+<h2>How it works</h2>
+<p class="sub">A short, direct path in a single Rust program.</p>
+<div class="flow">
+<div><b>1. Capture</b>Windows Media Foundation reads the card.</div>
+<div><b>2. Upscale</b>RTX Video Super Resolution on the GPU.</div>
+<div><b>3. Generate</b>New frames between the real ones.</div>
+<div><b>4. Pace</b>Each frame is released on time, as soon as it is ready.</div>
+<div><b>5. Draw</b>OpenGL, with the interface on top.</div>
+</div>
+<p class="note">The effects come from NVIDIA's Video Effects SDK runtime. NVIDIA Broadcast ships the same upscaling library files.</p>
+</section>
+
+<section id="install" class="reveal">
+<h2>Install in a minute or so</h2>
+<div class="card"><ol>
+<li>Download <b>CaptureBoost.exe</b> (version 0.3.0 or newer) from <a href="https://github.com/404twillCODE/CaptureBoost/releases">Releases</a>. It is unsigned, so SmartScreen may warn you: <b>More info → Run anyway</b> if you trust the source.</li>
+<li>Press <b>Download and start</b>. It fetches NVIDIA's runtime (about 420 MB) from NVIDIA, once.</li>
+<li>Close OBS or anything else using the card.</li>
+<li>Open Settings, pick your card, then press <b>Smooth</b> or <b>Lowest delay</b>.</li>
+</ol></div>
+<div class="grid" style="margin-top:14px">
+<div class="card"><h3>You need</h3><p>Windows 10 or 11 (64-bit)<br>NVIDIA RTX GPU (40 or 50 series for frame generation)<br>A recent NVIDIA driver (570.65 or newer)<br>A capture card Windows sees as a camera</p></div>
+<div class="card"><h3>Keys</h3><p><kbd>F</kbd> fullscreen · <kbd>S</kbd> settings · <kbd>P</kbd> performance · <kbd>C</kbd> compare · <kbd>M</kbd> mute · <kbd>Esc</kbd> back</p></div>
+<div class="card"><h3>Tested on</h3><p>RTX 5080 with an Elgato 4K S. Other cards and GPUs have had little or no testing, so please report what you find.</p></div>
+</div>
+</section>
+
+<section id="faq" class="reveal">
+<h2>Questions</h2>
+<details><summary>Is it faster than other capture viewers?</summary><p>That hasn't been measured side by side, so no claim is made. Try both with a slow-motion video of the console's screen next to the app, and please share the result.</p></details>
+<details><summary>Does frame generation add delay?</summary><p>Yes. It needs the next real frame before it can create the one in between. Use Lowest delay for competitive play, or your card's HDMI passthrough.</p></details>
+<details><summary>Why does upscaling look subtle?</summary><p>If the source already matches your screen there is little to gain. Upscaling helps most when the capture is smaller than the screen. Use Compare to check.</p></details>
+<details><summary>Something is wrong</summary><p>Press Self-test in Settings, then Open log folder. The log is at <code>%LOCALAPPDATA%\CaptureBoost\captureboost.log</code>. It lists device names, so read it before posting it in a public issue.</p></details>
+<details><summary>What does it send over the internet?</summary><p>The only network request in CaptureBoost's code is the one-time download from pypi.nvidia.com. Video and sound are not recorded or uploaded.</p></details>
+<details><summary>How do I uninstall?</summary><p>Delete the exe and <code>%LOCALAPPDATA%\CaptureBoost</code>.</p></details>
+</section>
+
+<footer>CaptureBoost is an independent project and is not affiliated with or endorsed by NVIDIA, Elgato or any other company. NVIDIA, RTX and GeForce are trademarks of NVIDIA Corporation. NVIDIA's files are not included; each user downloads them from NVIDIA under NVIDIA's license.</footer>
+</div>
+<script>
+const P={
+"1080smooth":["Off","–","2x","120 fps","20 ms"],"1080fast":["Off","–","Off","60 fps","11 ms"],
+"1440smooth":["1.33x","High","2x","120 fps","23 ms"],"1440fast":["1.33x","High","Off","60 fps","16 ms"],
+"2160smooth":["2x","Medium","2x","120 fps","26 ms"],"2160fast":["2x","Medium","Off","60 fps","about 19 ms"]};
+const pick={screen:"1080",goal:"smooth"};
+function show(){const v=P[pick.screen+pick.goal];["up","q","fg","fps","ms"].forEach((id,i)=>document.getElementById(id).textContent=v[i])}
+for(const id in pick)document.getElementById(id).onclick=e=>{const b=e.target.closest("button");if(!b)return;pick[id]=b.dataset.v;[...b.parentNode.children].forEach(x=>x.classList.toggle("on",x===b));show()};
+show();
+const bars=document.getElementById("bars");
+[["Upscaling + 2x frame generation",22.5],["Upscaling only",16.3],["Frame generation only (1080p screen)",19.8],["No AI (1080p screen)",11.1],["Upscaling only, 120 fps capture",15.1]].forEach(([n,v])=>{
+bars.insertAdjacentHTML("beforeend",`<div class="bar"><span>${n}</span><div><i data-w="${v/25*100}"></i></div><em>${v} ms</em></div>`)});
+const seen=new IntersectionObserver(es=>es.forEach(e=>{if(!e.isIntersecting)return;e.target.classList.add("in");e.target.querySelectorAll("i[data-w]").forEach(i=>i.style.width=i.dataset.w+"%");seen.unobserve(e.target)}),{threshold:.08});
+document.querySelectorAll(".reveal").forEach(s=>seen.observe(s));
+</script>
+</body>
+</html>

@@ -1,0 +1,800 @@
+//! The single window: video behind, animated controls on top.
+
+use crate::engine::{Engine, TEST_PATTERN};
+use crate::logic::*;
+use crate::video::Video;
+use crate::widgets::*;
+use crate::{audio, capture, install};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Id, Rect, RichText, Sense, Stroke, ViewportCommand};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const PANEL: f32 = 320.0;
+
+/// Command line options used for testing without clicking.
+#[derive(Default, Clone)]
+pub struct Automation {
+    pub bench: Option<f64>,
+    pub screenshot: Option<PathBuf>,
+    pub after: f64,
+    pub settings_open: bool,
+    pub stats_open: bool,
+    pub compare: bool,
+    pub fullscreen: bool,
+    /// Use the built-in test pattern instead of the saved capture device.
+    pub demo: bool,
+    /// Change settings every few seconds while running (nothing is saved).
+    pub cycle: bool,
+}
+
+#[derive(Default)]
+struct Download {
+    done: u64,
+    total: u64,
+    step: String,
+    result: Option<Result<PathBuf, String>>,
+    running: bool,
+}
+
+pub struct App {
+    settings: Settings,
+    automation: Automation,
+    engine: Option<Engine>,
+    libs: Option<PathBuf>,
+    download: Arc<Mutex<Download>>,
+    video: Arc<Mutex<Video>>,
+    audio: Option<audio::Audio>,
+    audio_key: String,
+    audio_opened: Instant,
+    testing: bool,
+    audio_note: String,
+    devices: Vec<String>,
+    inputs: Vec<String>,
+    show_settings: bool,
+    compare: bool,
+    split: f32,
+    last_activity: Instant,
+    started: Instant,
+    checked_screen: Instant,
+    last_report: Instant,
+    shot_requested: bool,
+    cycled: u64,
+    test_result: Arc<Mutex<Option<String>>>,
+}
+
+fn settings_path() -> PathBuf {
+    install::data_dir().join("settings-v3.json")
+}
+
+fn load_settings() -> Settings {
+    std::fs::read(settings_path())
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Settings>(&b).ok())
+        .unwrap_or_default()
+        .sanitised()
+}
+
+pub fn saved_vsync() -> bool {
+    load_settings().vsync
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, automation: Automation) -> App {
+        theme(&cc.egui_ctx);
+        let mut settings = load_settings();
+        let devices = capture::devices();
+        log::info!("capture devices: {devices:?}");
+        if settings.device != TEST_PATTERN && !devices.contains(&settings.device) {
+            // Virtual and headset cameras are rarely what someone wants to start on.
+            let real = devices.iter().find(|d| {
+                let d = d.to_lowercase();
+                !["virtual", "quest", "broadcast", "camera"].iter().any(|w| d.contains(w))
+            });
+            settings.device = real.or(devices.first()).cloned().unwrap_or_else(|| TEST_PATTERN.into());
+            settings.mode.clear();
+        }
+        if automation.demo {
+            settings.device = TEST_PATTERN.into();
+        }
+        let show_settings = automation.settings_open;
+        settings.show_stats |= automation.stats_open;
+        let compare = automation.compare;
+        let mut app = App {
+            settings,
+            engine: None,
+            libs: install::find(),
+            download: Default::default(),
+            video: Default::default(),
+            audio: None,
+            audio_key: String::new(),
+            audio_opened: Instant::now(),
+            testing: false,
+            audio_note: String::new(),
+            devices,
+            inputs: audio::inputs(),
+            show_settings,
+            compare,
+            split: 0.5,
+            last_activity: Instant::now(),
+            started: Instant::now(),
+            checked_screen: Instant::now() - Duration::from_secs(5),
+            last_report: Instant::now(),
+            shot_requested: false,
+            cycled: 0,
+            test_result: Default::default(),
+            automation,
+        };
+        if app.automation.fullscreen {
+            cc.egui_ctx.send_viewport_cmd(ViewportCommand::Fullscreen(true));
+        }
+        app.start_engine(&cc.egui_ctx);
+        app
+    }
+
+    fn start_engine(&mut self, ctx: &egui::Context) {
+        let Some(libs) = self.libs.clone() else { return };
+        let repaint = ctx.clone();
+        self.engine = Some(Engine::start(libs, self.settings.clone(), move || repaint.request_repaint()));
+        self.audio_key.clear();
+    }
+
+    fn save(&mut self) {
+        let _ = std::fs::create_dir_all(install::data_dir());
+        if let Ok(json) = serde_json::to_vec_pretty(&self.settings) {
+            let _ = std::fs::write(settings_path(), json);
+        }
+        if let Some(engine) = &mut self.engine {
+            engine.update(&self.settings);
+        }
+    }
+
+    fn update_audio(&mut self) {
+        let key = format!("{}|{}", self.settings.audio, self.settings.device);
+        // A failed stream is reopened, at most every two seconds.
+        if self.audio.as_ref().is_some_and(|a| a.failed.load(Relaxed)) && self.audio_opened.elapsed().as_secs() >= 2 {
+            self.audio_key.clear();
+        }
+        if key != self.audio_key {
+            self.audio_opened = Instant::now();
+            self.audio_key = key;
+            self.audio = None;
+            self.audio_note.clear();
+            let name = match self.settings.audio.as_str() {
+                "none" => None,
+                "auto" => {
+                    let found = match_audio(&self.settings.device, &self.inputs);
+                    if found.is_none() && self.settings.device != TEST_PATTERN {
+                        self.audio_note = "No matching sound input found. Pick one in Settings.".into();
+                    }
+                    found
+                }
+                other => Some(other.to_string()),
+            };
+            if let Some(name) = name {
+                match audio::Audio::open(&name) {
+                    Ok(a) => self.audio = Some(a),
+                    Err(e) => {
+                        log::error!("sound passthrough: {e:#}");
+                        self.audio_note = format!("Sound is off: {e}");
+                    }
+                }
+            }
+        }
+        if let (Some(audio), Some(engine)) = (&self.audio, &self.engine) {
+            let delay = if self.settings.av_sync { engine.shared.stats.lock().unwrap().total.mean() / 1000.0 } else { 0.0 };
+            let volume = if self.settings.mute { 0.0 } else { self.settings.volume as f32 / 100.0 };
+            audio.set(delay, self.settings.audio_offset_ms as f64 / 1000.0, volume);
+        }
+    }
+
+    fn toggle_fullscreen(&self, ctx: &egui::Context) {
+        let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!full));
+    }
+
+    fn keys(&mut self, ctx: &egui::Context) {
+        let (f, f1, esc, p, c, m) = ctx.input(|i| {
+            use egui::Key;
+            (
+                i.key_pressed(Key::F11) || i.key_pressed(Key::F),
+                i.key_pressed(Key::F1) || i.key_pressed(Key::S),
+                i.key_pressed(Key::Escape),
+                i.key_pressed(Key::P),
+                i.key_pressed(Key::C),
+                i.key_pressed(Key::M),
+            )
+        });
+        if f {
+            self.toggle_fullscreen(ctx);
+        }
+        if f1 {
+            self.show_settings = !self.show_settings;
+        }
+        if esc {
+            if self.show_settings {
+                self.show_settings = false;
+            } else {
+                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+            }
+        }
+        if p {
+            self.settings.show_stats = !self.settings.show_stats;
+            self.save();
+        }
+        if c {
+            self.compare = !self.compare;
+        }
+        if m {
+            self.settings.mute = !self.settings.mute;
+            self.save();
+        }
+    }
+
+    fn video_area(&mut self, ui: &mut egui::Ui) {
+        let full = ui.max_rect();
+        ui.painter().rect_filled(full, 0.0, Color32::BLACK);
+        let response = ui.interact(full, Id::new("video"), Sense::click_and_drag());
+        if response.double_clicked() {
+            self.toggle_fullscreen(ui.ctx());
+        } else if response.clicked() && self.show_settings {
+            self.show_settings = false;
+        }
+        let size = self.video.lock().unwrap().size();
+        let Some((w, h)) = size else { return };
+        let scale = (full.width() / w as f32).min(full.height() / h as f32);
+        let rect = Rect::from_center_size(full.center(), vec2(w as f32, h as f32) * scale);
+        if self.compare && response.dragged() {
+            if let Some(p) = response.interact_pointer_pos() {
+                self.split = ((p.x - rect.left()) / rect.width()).clamp(0.02, 0.98);
+            }
+        }
+        let video = self.video.clone();
+        let split = self.compare.then_some(self.split);
+        ui.painter().add(egui::PaintCallback {
+            rect,
+            callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |info, painter| {
+                video.lock().unwrap().paint(painter.gl(), info.viewport_in_pixels(), split);
+            })),
+        });
+        if self.compare {
+            let x = rect.left() + rect.width() * self.split;
+            let p = ui.painter();
+            p.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(2.0, ACCENT));
+            p.circle_filled(pos2(x, rect.center().y), 9.0, ACCENT);
+            for (text, dx, align) in [("Original", -12.0, Align2::RIGHT_BOTTOM), ("Enhanced", 12.0, Align2::LEFT_BOTTOM)] {
+                p.text(pos2(x + dx, rect.bottom() - 86.0), align, text, FontId::proportional(15.0), TEXT);
+            }
+        }
+    }
+
+    fn status_pill(&self, ctx: &egui::Context, alpha: f32) {
+        let Some(engine) = &self.engine else { return };
+        let stats = engine.shared.stats.lock().unwrap();
+        if stats.source.0 == 0 || alpha <= 0.0 {
+            return;
+        }
+        let text = format!(
+            "{}p  →  {}p    {:.0} fps    {:.0} ms",
+            stats.source.1,
+            stats.output.1,
+            stats.output_gap.fps(),
+            stats.total.mean()
+        );
+        drop(stats);
+        egui::Area::new(Id::new("pill")).anchor(Align2::LEFT_TOP, vec2(14.0, 14.0)).interactable(false).show(ctx, |ui| {
+            ui.set_opacity(alpha);
+            card().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (dot, _) = ui.allocate_exact_size(vec2(9.0, 18.0), Sense::hover());
+                    ui.painter().circle_filled(dot.center(), 4.0, ACCENT);
+                    ui.add(egui::Label::new(RichText::new(text).size(13.0)).extend());
+                });
+            });
+        });
+    }
+
+    fn performance(&self, ctx: &egui::Context) {
+        let t = ctx.animate_bool_with_time(Id::new("perf"), self.settings.show_stats, 0.2);
+        let Some(engine) = &self.engine else { return };
+        if t <= 0.0 {
+            return;
+        }
+        egui::Area::new(Id::new("performance"))
+            .anchor(Align2::LEFT_TOP, vec2(14.0 - (1.0 - t) * 40.0, 62.0))
+            .show(ctx, |ui| {
+                ui.set_opacity(t);
+                card().show(ui, |ui| {
+                    ui.set_width(250.0);
+                    let s = engine.shared.stats.lock().unwrap();
+                    metric(ui, "OUTPUT", format!("{:.0}", s.output_gap.fps()), "fps", s.output_gap.values());
+                    metric(ui, "INPUT", format!("{:.0}", s.input_gap.fps()), "fps", s.input_gap.values());
+                    metric(ui, "AI PROCESSING", format!("{:.1}", s.ai.mean()), "ms", s.ai.values());
+                    metric(ui, "DELAY, CAPTURE TO DRAW", format!("{:.1}", s.total.mean()), "ms", s.total.values());
+                    caption(
+                        ui,
+                        &format!(
+                            "Slowest 1% of frame gaps: {:.1} ms\nSkipped: {} captured, {} output\n{}x{}  →  {}x{}",
+                            s.output_gap.percentile(0.99),
+                            s.skipped_input,
+                            s.skipped_output,
+                            s.source.0,
+                            s.source.1,
+                            s.output.0,
+                            s.output.1
+                        ),
+                    );
+                    if let Some(a) = &self.audio {
+                        caption(ui, &format!("Sound buffer: {:.0} ms", a.buffered_ms()));
+                    }
+                    caption(ui, "Measured inside this PC, not console to screen.");
+                });
+            });
+    }
+
+    fn toolbar(&mut self, ctx: &egui::Context, alpha: f32) {
+        if alpha <= 0.0 {
+            return;
+        }
+        egui::Area::new(Id::new("toolbar"))
+            .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -16.0 + (1.0 - alpha) * 30.0))
+            .show(ctx, |ui| {
+                ui.set_opacity(alpha);
+                card().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if tool(ui, "Settings", self.show_settings) {
+                            self.show_settings = !self.show_settings;
+                        }
+                        if tool(ui, "Performance", self.settings.show_stats) {
+                            self.settings.show_stats = !self.settings.show_stats;
+                            self.save();
+                        }
+                        if tool(ui, "Compare", self.compare) {
+                            self.compare = !self.compare;
+                        }
+                        if tool(ui, if self.settings.mute { "Muted" } else { "Mute" }, self.settings.mute) {
+                            self.settings.mute = !self.settings.mute;
+                            self.save();
+                        }
+                        let full = ui.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                        if tool(ui, "Fullscreen", full) {
+                            self.toggle_fullscreen(ui.ctx());
+                        }
+                    });
+                });
+            });
+    }
+
+    fn settings_panel(&mut self, ctx: &egui::Context) {
+        let t = ctx.animate_bool_with_time(Id::new("settings"), self.show_settings, 0.22);
+        if t <= 0.0 {
+            return;
+        }
+        let eased = 1.0 - (1.0 - t).powi(3);
+        let screen = ctx.screen_rect();
+        let before = self.settings.clone();
+        let mut rescan = false;
+        let mut test = false;
+        egui::Area::new(Id::new("panel"))
+            .fixed_pos(pos2(screen.right() - PANEL * eased, screen.top()))
+            .constrain(false)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::new().fill(CARD).inner_margin(16.0).show(ui, |ui| {
+                    ui.set_width(PANEL - 32.0);
+                    ui.set_height(screen.height() - 32.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Settings").size(20.0).strong());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Close").clicked() {
+                                self.show_settings = false;
+                            }
+                        });
+                    });
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                        ui.set_width(PANEL - 44.0);
+                        self.source_settings(ui, &mut rescan);
+                        self.preset_settings(ui);
+                        self.picture_settings(ui);
+                        self.sound_settings(ui);
+
+                        heading(ui, "Display");
+                        switch(ui, "VSync (after restart)", &mut self.settings.vsync);
+                        switch(ui, "Lower settings if the GPU is too slow", &mut self.settings.auto_reduce);
+
+                        heading(ui, "Help");
+                        ui.horizontal(|ui| {
+                            test = ui.button("Self-test").clicked();
+                            if ui.button("Open log folder").clicked() {
+                                let _ = std::process::Command::new("explorer").arg(install::data_dir()).spawn();
+                            }
+                        });
+                        if let Some(result) = self.test_result.lock().unwrap().as_deref() {
+                            caption(ui, result);
+                        }
+                        caption(ui, "Keys: F fullscreen, S settings, P performance, C compare, M mute.");
+                    });
+                });
+            });
+        if rescan {
+            self.devices = capture::devices();
+            self.inputs = audio::inputs();
+            self.audio_key.clear();
+            if let Some(engine) = &mut self.engine {
+                engine.restart_capture();
+            }
+        }
+        if test {
+            self.run_self_test(ctx);
+        }
+        if self.settings != before {
+            if self.settings.device != before.device {
+                self.settings.mode.clear();
+                if let Some(e) = &self.engine {
+                    *e.shared.modes.lock().unwrap() = Default::default();
+                }
+            }
+            self.save();
+        }
+    }
+
+    fn source_settings(&mut self, ui: &mut egui::Ui, rescan: &mut bool) {
+        heading(ui, "Source");
+        egui::ComboBox::from_id_salt("device")
+            .width(ui.available_width())
+            .selected_text(self.settings.device.clone())
+            .show_ui(ui, |ui| {
+                for d in self.devices.iter().map(String::as_str).chain([TEST_PATTERN]) {
+                    ui.selectable_value(&mut self.settings.device, d.to_string(), d);
+                }
+            });
+        let (modes, used) = self.engine.as_ref().map(|e| e.shared.modes.lock().unwrap().clone()).unwrap_or_default();
+        if !modes.is_empty() {
+            egui::ComboBox::from_id_salt("mode")
+                .width(ui.available_width())
+                .selected_text(if self.settings.mode.is_empty() { used } else { self.settings.mode.clone() })
+                .show_ui(ui, |ui| {
+                    for m in &modes {
+                        ui.selectable_value(&mut self.settings.mode, m.clone(), m);
+                    }
+                });
+        }
+        *rescan = ui.button("Rescan devices").clicked();
+    }
+
+    fn preset_settings(&mut self, ui: &mut egui::Ui) {
+        let Some(engine) = &self.engine else { return };
+        let screen = engine.shared.screen.load(Relaxed);
+        let source = engine.shared.stats.lock().unwrap().source.1;
+        if screen == 0 || source == 0 {
+            return;
+        }
+        heading(ui, "Recommended for your screen");
+        caption(ui, &format!("{screen}p screen, {source}p capture"));
+        ui.horizontal(|ui| {
+            if ui.button("Smooth").on_hover_text("Upscaling to your screen with 2x frame generation").clicked() {
+                preset(&mut self.settings, screen, source, true);
+            }
+            if ui.button("Lowest delay").on_hover_text("Upscaling only, no frame generation").clicked() {
+                preset(&mut self.settings, screen, source, false);
+            }
+        });
+    }
+
+    fn picture_settings(&mut self, ui: &mut egui::Ui) {
+        let source = self.engine.as_ref().map(|e| e.shared.stats.lock().unwrap().source).unwrap_or_default();
+        let s = &mut self.settings;
+        heading(ui, "AI upscaling (RTX Video Super Resolution)");
+        let names: Vec<&str> = SCALES.iter().map(|x| x.1).collect();
+        segmented(ui, "scale", &names, &mut s.scale);
+        if source.0 > 0 {
+            let used = fit_scale(s.scale, source.0, source.1);
+            let (w, h) = scaled(used, source.0, source.1);
+            let limit = if used != s.scale { " (4K limit)" } else { "" };
+            caption(ui, &format!("{}x{}  →  {w}x{h}{limit}", source.0, source.1));
+        }
+        caption(ui, "Quality");
+        segmented(ui, "quality", &QUALITY, &mut s.quality);
+        if s.scale == 0 || (source.0 > 0 && fit_scale(s.scale, source.0, source.1) == 0) {
+            caption(ui, "Clean up at the same resolution");
+            segmented(ui, "cleanup", &CLEANUP, &mut s.cleanup);
+        }
+
+        heading(ui, "Frame generation");
+        let mut index = s.multiplier as usize - 1;
+        segmented(ui, "multiplier", &["Off", "2x", "3x", "4x"], &mut index);
+        s.multiplier = index as u32 + 1;
+        if s.multiplier > 1 {
+            caption(ui, "Quality");
+            segmented(ui, "fg_quality", &FG_QUALITY, &mut s.fg_quality);
+            switch(ui, "Generate before upscaling (lighter)", &mut s.fg_first);
+        }
+    }
+
+    fn sound_settings(&mut self, ui: &mut egui::Ui) {
+        heading(ui, "Sound");
+        let s = &mut self.settings;
+        let shown = match s.audio.as_str() {
+            "auto" => "Automatic (match the capture device)",
+            "none" => "None",
+            other => other,
+        }
+        .to_string();
+        egui::ComboBox::from_id_salt("audio").width(ui.available_width()).selected_text(shown).show_ui(ui, |ui| {
+            ui.selectable_value(&mut s.audio, "auto".into(), "Automatic (match the capture device)");
+            ui.selectable_value(&mut s.audio, "none".into(), "None");
+            for name in &self.inputs {
+                ui.selectable_value(&mut s.audio, name.clone(), name);
+            }
+        });
+        ui.spacing_mut().slider_width = 156.0;
+        ui.add(egui::Slider::new(&mut s.volume, 0..=150).suffix("%").text("Volume"));
+        switch(ui, "Mute", &mut s.mute);
+        switch(ui, "Sync sound to picture automatically", &mut s.av_sync);
+        ui.add(egui::Slider::new(&mut s.audio_offset_ms, -100..=200).suffix(" ms").text("Offset"));
+    }
+
+    /// Runs in the background so the window stays responsive.
+    fn run_self_test(&mut self, ctx: &egui::Context) {
+        if self.testing {
+            return;
+        }
+        self.testing = true;
+        // The test needs the GPU to itself; the engine restarts when it is done.
+        let engine = self.engine.take();
+        let libs = self.libs.clone();
+        let result = self.test_result.clone();
+        *result.lock().unwrap() = Some("Running self-test...".into());
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            drop(engine);
+            let text = std::panic::catch_unwind(|| match libs.map(|l| crate::nv::Runtime::load(&l)) {
+                Some(Ok(rt)) => crate::engine::self_test(&rt).0,
+                Some(Err(e)) => format!("Self-test FAILED: {e:#}"),
+                None => "NVIDIA's files are not installed.".into(),
+            })
+            .unwrap_or_else(|_| "Self-test crashed, see the log.".into());
+            *result.lock().unwrap() = Some(text);
+            ctx.request_repaint();
+        });
+    }
+
+    fn notices(&self, ctx: &egui::Context) {
+        let Some(engine) = &self.engine else { return };
+        let status = engine.shared.status.lock().unwrap().clone();
+        let lines: Vec<&str> = [status.capture.as_str(), status.ai.as_str(), self.audio_note.as_str()]
+            .into_iter()
+            .filter(|l| !l.is_empty())
+            .collect();
+        if status.loading {
+            egui::Area::new(Id::new("loading")).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
+                card().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().color(ACCENT).size(20.0));
+                        ui.add(egui::Label::new("Loading AI models").extend());
+                    });
+                });
+            });
+        }
+        if !lines.is_empty() {
+            egui::Area::new(Id::new("notices")).anchor(Align2::CENTER_TOP, vec2(0.0, 58.0)).show(ctx, |ui| {
+                card().show(ui, |ui| {
+                    ui.set_max_width((ctx.screen_rect().width() - 80.0).min(560.0));
+                    for line in lines {
+                        ui.label(RichText::new(line).size(13.0).color(WARN));
+                    }
+                });
+            });
+        }
+    }
+
+    /// First run: ask before downloading NVIDIA's files.
+    fn setup_screen(&mut self, ctx: &egui::Context) {
+        let finished = self.download.lock().unwrap().result.clone();
+        if let Some(Ok(libs)) = &finished {
+            self.libs = Some(libs.clone());
+            self.start_engine(ctx);
+            return;
+        }
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space((ui.available_height() - 300.0).max(20.0) / 2.0);
+                ui.label(RichText::new("CaptureBoost").size(34.0).strong());
+                ui.label(RichText::new("One download before the first start").color(MUTED));
+                ui.add_space(18.0);
+                ui.set_max_width(460.0);
+                ui.label(
+                    "NVIDIA's video effects (about 420 MB) will be downloaded from pypi.nvidia.com. \
+                     NVIDIA's license terms apply; copies are saved next to the files.",
+                );
+                if install::missing_vc_runtime() {
+                    ui.add_space(8.0);
+                    ui.colored_label(WARN, "Install the Microsoft Visual C++ 2015-2022 x64 runtime first, then reopen.");
+                    ui.hyperlink("https://aka.ms/vs/17/release/vc_redist.x64.exe");
+                }
+                ui.add_space(18.0);
+                let d = self.download.lock().unwrap();
+                if d.running {
+                    let fraction = if d.total > 0 { d.done as f32 / d.total as f32 } else { 0.0 };
+                    ui.add(egui::ProgressBar::new(fraction).fill(ACCENT.gamma_multiply(0.7)).show_percentage());
+                    caption(ui, &d.step);
+                    ctx.request_repaint_after(Duration::from_millis(100));
+                    return;
+                }
+                if let Some(Err(e)) = &d.result {
+                    ui.colored_label(WARN, e);
+                }
+                drop(d);
+                if ui.add(egui::Button::new(RichText::new("Download and start").size(16.0))).clicked() {
+                    *self.download.lock().unwrap() = Download { running: true, ..Default::default() };
+                    let state = self.download.clone();
+                    std::thread::spawn(move || {
+                        let progress = state.clone();
+                        let result = install::install(move |done, total, step| {
+                            let mut d = progress.lock().unwrap();
+                            (d.done, d.total, d.step) = (done, total, step.into());
+                        });
+                        if let Err(e) = &result {
+                            log::error!("install: {e:#}");
+                        }
+                        let mut d = state.lock().unwrap();
+                        d.running = false;
+                        d.result = Some(result.map_err(|e| format!("{e:#}")));
+                    });
+                }
+            });
+        });
+    }
+
+    fn screen_refresh(&mut self, frame: &eframe::Frame) {
+        if self.checked_screen.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        self.checked_screen = Instant::now();
+        if let (Some(engine), Some((hz, height))) = (&self.engine, screen_mode(frame)) {
+            engine.shared.refresh.store(hz, Relaxed);
+            engine.shared.screen.store(height, Relaxed);
+        }
+    }
+
+    fn automate(&mut self, ctx: &egui::Context) {
+        let elapsed = self.started.elapsed().as_secs_f64();
+        let step = (elapsed / 6.0) as u64;
+        if self.automation.cycle && step != self.cycled {
+            self.cycled = step;
+            let s = &mut self.settings;
+            match step % 8 {
+                1 => (s.scale, s.multiplier) = (3, 2),
+                2 => (s.scale, s.multiplier) = (5, 4),
+                3 => (s.scale, s.multiplier, s.cleanup) = (0, 1, 1),
+                4 => (s.scale, s.multiplier, s.fg_first) = (2, 3, true),
+                5 => s.device = TEST_PATTERN.into(),
+                6 => s.device = self.devices.first().cloned().unwrap_or_default(),
+                7 => self.compare = !self.compare,
+                _ => ctx.send_viewport_cmd(ViewportCommand::Fullscreen(step % 16 == 8)),
+            }
+            let s = self.settings.clone();
+            println!("--- step {step}: {} scale={} x{} cleanup={}", s.device, s.scale, s.multiplier, s.cleanup);
+            if let Some(engine) = &mut self.engine {
+                engine.update(&s);
+            }
+        }
+        if let Some(seconds) = self.automation.bench {
+            if self.last_report.elapsed() > Duration::from_secs(2) || elapsed > seconds {
+                self.last_report = Instant::now();
+                if let Some(e) = &self.engine {
+                    let s = e.shared.stats.lock().unwrap();
+                    let status = e.shared.status.lock().unwrap().clone();
+                    println!(
+                        "t={elapsed:.0}s in={:.1} out={:.1} gap_p99={:.1}ms ai={:.1}ms delay={:.1}ms convert={:.1}ms total={:.1}ms skipped={}/{} {:?}->{:?} full={} [{}|{}]",
+                        s.input_gap.fps(), s.output_gap.fps(), s.output_gap.percentile(0.99), s.ai.mean(), s.delay.mean(), s.convert.mean(), s.total.mean(),
+                        s.skipped_input, s.skipped_output, s.source, s.output,
+                        ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)), status.capture, status.ai
+                    );
+                }
+            }
+            if elapsed > seconds {
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+        if let Some(path) = self.automation.screenshot.clone() {
+            if elapsed > self.automation.after && !self.shot_requested {
+                self.shot_requested = true;
+                ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
+            }
+            let image = ctx.input(|i| {
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                    _ => None,
+                })
+            });
+            if let Some(image) = image {
+                if let Err(e) = save_png(&path, &image) {
+                    log::error!("screenshot: {e:#}");
+                }
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+    }
+}
+
+fn save_png(path: &std::path::Path, image: &egui::ColorImage) -> anyhow::Result<()> {
+    let mut encoder = png::Encoder::new(std::fs::File::create(path)?, image.size[0] as u32, image.size[1] as u32);
+    encoder.set_color(png::ColorType::Rgba);
+    let bytes: Vec<u8> = image.pixels.iter().flat_map(|p| [p.r(), p.g(), p.b(), 255]).collect();
+    encoder.write_header()?.write_image_data(&bytes)?;
+    Ok(())
+}
+
+fn card() -> egui::Frame {
+    egui::Frame::new().fill(CARD).corner_radius(14.0).inner_margin(10.0).stroke(Stroke::new(1.0, LINE))
+}
+
+/// Refresh rate and height of the screen the window is on.
+fn screen_mode(frame: &eframe::Frame) -> Option<(u32, u32)> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::*;
+    let RawWindowHandle::Win32(handle) = frame.window_handle().ok()?.as_raw() else { return None };
+    unsafe {
+        let monitor = MonitorFromWindow(HWND(handle.hwnd.get() as *mut _), MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if !GetMonitorInfoW(monitor, &mut info.monitorInfo).as_bool() {
+            return None;
+        }
+        let mut mode = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+        let device = windows::core::PCWSTR(info.szDevice.as_ptr());
+        EnumDisplaySettingsW(device, ENUM_CURRENT_SETTINGS, &mut mode).as_bool().then_some((mode.dmDisplayFrequency, mode.dmPelsHeight))
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.automate(ctx);
+        if self.libs.is_none() {
+            self.setup_screen(ctx);
+            return;
+        }
+        if let Some(new) = self.engine.as_ref().and_then(Engine::take_frame) {
+            self.video.lock().unwrap().frame = Some(new);
+        }
+        if let Some(engine) = &self.engine {
+            engine.drawn(self.video.lock().unwrap().drawn.drain(..));
+        }
+        if self.testing && self.test_result.lock().unwrap().as_deref() != Some("Running self-test...") {
+            self.testing = false;
+            self.start_engine(ctx);
+        }
+        self.screen_refresh(frame);
+        self.update_audio();
+        self.keys(ctx);
+
+        if ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO || i.pointer.any_down()) {
+            self.last_activity = Instant::now();
+        }
+        // Controls fade away while you watch.
+        let awake = self.show_settings || self.automation.screenshot.is_some() || self.last_activity.elapsed().as_secs_f32() < 2.5;
+        let alpha = ctx.animate_bool_with_time(Id::new("chrome"), awake, 0.25);
+        if !awake && ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
+            ctx.set_cursor_icon(egui::CursorIcon::None);
+        }
+
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| self.video_area(ui));
+        self.status_pill(ctx, if self.settings.show_stats { 1.0 } else { alpha });
+        self.performance(ctx);
+        self.notices(ctx);
+        self.toolbar(ctx, if self.show_settings { 0.0 } else { alpha });
+        self.settings_panel(ctx);
+        // Keeps the figures and the fade timer moving even if no video arrives.
+        ctx.request_repaint_after(Duration::from_millis(250));
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.audio = None;
+        self.engine = None;
+    }
+}

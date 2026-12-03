@@ -1,0 +1,265 @@
+//! Pure decision logic: settings, scale limits, timing.
+
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+
+pub const SCALES: [(f32, &str); 6] =
+    [(1.0, "Off"), (4.0 / 3.0, "1.33x"), (1.5, "1.5x"), (2.0, "2x"), (3.0, "3x"), (4.0, "4x")];
+pub const QUALITY: [&str; 4] = ["Low", "Medium", "High", "Ultra"];
+pub const FG_QUALITY: [&str; 3] = ["Low", "Medium", "High"];
+pub const CLEANUP: [&str; 3] = ["Off", "Denoise", "Sharpen"];
+
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct Settings {
+    pub device: String,
+    pub mode: String,
+    /// "auto", "none" or a recording device name.
+    pub audio: String,
+    pub scale: usize,
+    pub quality: usize,
+    /// Same-resolution clean-up, used when nothing is upscaled.
+    pub cleanup: usize,
+    pub multiplier: u32,
+    pub fg_quality: usize,
+    pub fg_first: bool,
+    pub vsync: bool,
+    pub auto_reduce: bool,
+    pub av_sync: bool,
+    pub audio_offset_ms: i32,
+    pub volume: u32,
+    pub mute: bool,
+    pub show_stats: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            device: String::new(),
+            mode: String::new(),
+            audio: "auto".into(),
+            scale: 1,
+            quality: 2,
+            cleanup: 0,
+            multiplier: 2,
+            fg_quality: 1,
+            fg_first: false,
+            vsync: true,
+            auto_reduce: true,
+            av_sync: true,
+            audio_offset_ms: 0,
+            volume: 100,
+            mute: false,
+            show_stats: false,
+        }
+    }
+}
+
+impl Settings {
+    /// Keeps values from an edited or older file inside their ranges.
+    pub fn sanitised(mut self) -> Self {
+        self.scale = self.scale.min(SCALES.len() - 1);
+        self.quality = self.quality.min(QUALITY.len() - 1);
+        self.cleanup = self.cleanup.min(CLEANUP.len() - 1);
+        self.multiplier = self.multiplier.clamp(1, 4);
+        self.fg_quality = self.fg_quality.min(FG_QUALITY.len() - 1);
+        self.volume = self.volume.min(150);
+        self
+    }
+
+    /// The parts that decide which models are loaded.
+    pub fn ai_key(&self) -> (usize, usize, usize, bool, usize, bool, bool) {
+        (self.scale, self.quality, self.cleanup, self.multiplier > 1, self.fg_quality, self.fg_first, self.auto_reduce)
+    }
+}
+
+/// Largest offered upscale, up to the one asked for, that stays within 4K.
+pub fn fit_scale(wanted: usize, w: u32, h: u32) -> usize {
+    (0..=wanted.min(SCALES.len() - 1))
+        .rev()
+        .find(|&i| i == 0 || (h as f32 * SCALES[i].0 <= 2160.5 && w as f32 * SCALES[i].0 <= 4096.5))
+        .unwrap_or(0)
+}
+
+pub fn scaled(i: usize, w: u32, h: u32) -> (u32, u32) {
+    ((w as f32 * SCALES[i].0).round() as u32, (h as f32 * SCALES[i].0).round() as u32)
+}
+
+/// The next cheaper setting when the GPU cannot keep up.
+pub fn lighter(s: &Settings, w: u32, h: u32) -> Option<(Settings, String)> {
+    let mut next = s.clone();
+    if s.multiplier > 1 && s.fg_quality > 0 {
+        next.fg_quality = 0;
+        return Some((next, "frame generation quality set to Low".into()));
+    }
+    if s.multiplier > 2 {
+        next.multiplier -= 1;
+        return Some((next.clone(), format!("frame generation {}x", next.multiplier)));
+    }
+    let used = fit_scale(s.scale, w, h);
+    if used > 0 {
+        next.scale = used - 1;
+        return Some((next.clone(), format!("upscale {}", SCALES[next.scale].1)));
+    }
+    None
+}
+
+/// Recommended picture settings for a screen height and capture height.
+/// `smooth` adds frame generation; without it the delay is lowest.
+pub fn preset(s: &mut Settings, screen: u32, source: u32, smooth: bool) {
+    // The smallest upscale that fills the screen, within 4K.
+    s.scale = (0..SCALES.len())
+        .find(|&i| source as f32 * SCALES[i].0 >= screen.min(2160) as f32 - 1.0)
+        .unwrap_or(SCALES.len() - 1);
+    // 4K output costs the most, so it gets one quality step less.
+    s.quality = if screen >= 2160 { 1 } else { 2 };
+    s.cleanup = 0;
+    s.multiplier = if smooth { 2 } else { 1 };
+    s.fg_quality = 1;
+    s.fg_first = false;
+}
+
+/// Smooths frame arrival times, which jitter with USB and scheduling. Times are seconds.
+pub struct SourceClock {
+    pub period: f64,
+    t: Option<f64>,
+    last: f64,
+    gaps: VecDeque<f64>,
+}
+
+impl SourceClock {
+    pub fn new(period: f64) -> Self {
+        SourceClock { period, t: None, last: 0.0, gaps: VecDeque::new() }
+    }
+
+    pub fn tick(&mut self, arrival: f64) -> f64 {
+        let previous = std::mem::replace(&mut self.last, arrival);
+        let Some(t) = self.t else {
+            self.t = Some(arrival);
+            return arrival;
+        };
+        let expected = t + self.period;
+        let error = arrival - expected;
+        let now = if error.abs() > 2.5 * self.period {
+            self.gaps.push_back(arrival - previous);
+            if self.gaps.len() > 9 {
+                self.gaps.pop_front();
+            }
+            let mut sorted: Vec<f64> = self.gaps.iter().copied().collect();
+            sorted.sort_by(f64::total_cmp);
+            let usual = sorted[sorted.len() / 2];
+            // Only a repeated gap means the rate really differs; one hiccup does not.
+            if sorted.len() == 9 && usual > 0.0 && usual < 0.1 {
+                self.period = usual;
+            }
+            arrival
+        } else {
+            self.period += 0.002 * error;
+            expected + 0.05 * error
+        };
+        self.t = Some(now);
+        now
+    }
+}
+
+/// Smallest playback delay that still lets almost every frame arrive on time.
+#[derive(Default)]
+pub struct AutoDelay {
+    samples: VecDeque<f64>,
+    value: f64,
+}
+
+impl AutoDelay {
+    pub fn value(&self) -> f64 {
+        self.value
+    }
+
+    pub fn update(&mut self, needed: f64) -> f64 {
+        self.samples.push_back(needed.min(0.2));
+        if self.samples.len() > 120 {
+            self.samples.pop_front();
+        }
+        let mut sorted: Vec<f64> = self.samples.iter().copied().collect();
+        sorted.sort_by(f64::total_cmp);
+        let target = sorted[(0.95 * (sorted.len() - 1) as f64) as usize] + 0.002;
+        if target > self.value {
+            self.value = target;
+        } else {
+            self.value += 0.01 * (target - self.value);
+        }
+        self.value
+    }
+}
+
+/// Finds the sound input that belongs to a capture device by shared words. Never a microphone.
+pub fn match_audio(video: &str, inputs: &[String]) -> Option<String> {
+    let words = |s: &str| -> Vec<String> {
+        s.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).map(String::from).collect()
+    };
+    let ignore = ["video", "audio", "camera", "capture", "device", "virtual", "hdmi"];
+    let wanted: Vec<String> = words(video)
+        .into_iter()
+        .filter(|w| w.len() >= 3 && !w.chars().all(|c| c.is_ascii_digit()) && !ignore.contains(&w.as_str()))
+        .collect();
+    inputs
+        .iter()
+        .filter(|n| !words(n).iter().any(|w| w == "mic" || w == "microphone"))
+        .map(|n| (words(n).iter().filter(|w| wanted.contains(w)).count(), n))
+        .filter(|(score, _)| *score > 0)
+        .max_by_key(|(score, _)| *score)
+        .map(|(_, n)| n.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scale_is_capped_at_4k() {
+        assert_eq!(SCALES[fit_scale(5, 1280, 720)].1, "3x");
+        assert_eq!(SCALES[fit_scale(5, 1920, 1080)].1, "2x");
+        assert_eq!(SCALES[fit_scale(5, 2560, 1440)].1, "1.5x");
+        assert_eq!(fit_scale(5, 3840, 2160), 0);
+    }
+
+    #[test]
+    fn presets_fill_the_screen() {
+        let mut s = Settings::default();
+        for (screen, scale) in [(1080, "Off"), (1440, "1.33x"), (2160, "2x")] {
+            preset(&mut s, screen, 1080, true);
+            assert_eq!(SCALES[s.scale].1, scale);
+        }
+        preset(&mut s, 1440, 1440, false);
+        assert_eq!((s.scale, s.multiplier), (0, 1));
+    }
+
+    #[test]
+    fn lighter_always_changes_the_effective_setting() {
+        let mut s = Settings { scale: 5, multiplier: 2, fg_quality: 0, ..Settings::default() };
+        let mut used = vec![fit_scale(s.scale, 2560, 1440)];
+        while let Some((n, _)) = lighter(&s, 2560, 1440) {
+            used.push(fit_scale(n.scale, 2560, 1440));
+            s = n;
+        }
+        assert_eq!(used, vec![2, 1, 0]);
+    }
+
+    #[test]
+    fn one_hiccup_keeps_the_period() {
+        let mut c = SourceClock::new(1.0 / 60.0);
+        let mut t = 0.0;
+        for _ in 0..100 {
+            t += 1.0 / 60.0;
+            c.tick(t);
+        }
+        c.tick(t + 0.09);
+        assert!((c.period - 1.0 / 60.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn audio_matching_avoids_microphones() {
+        let inputs = vec!["Microphone (2- USB3 Audio)".into(), "Digital Audio Interface (USB3 Audio)".into()];
+        assert_eq!(match_audio("USB3 Video", &inputs).as_deref(), Some("Digital Audio Interface (USB3 Audio)"));
+        assert_eq!(match_audio("4K60 Pro MK.2", &["Microphone (2- USB Audio Device)".into()]), None);
+    }
+}
