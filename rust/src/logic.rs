@@ -148,6 +148,9 @@ impl Repeats {
     }
 }
 
+/// The furthest a smoothed time may fall behind the real arrival, in seconds.
+const MAX_LAG: f64 = 0.008;
+
 /// Smooths frame arrival times, which jitter with USB and scheduling. Times are seconds.
 pub struct SourceClock {
     pub period: f64,
@@ -183,8 +186,11 @@ impl SourceClock {
             }
             arrival
         } else {
-            self.period += 0.002 * error;
-            expected + 0.05 * error
+            // A slower stretch must not drag the period along with it.
+            self.period += 0.002 * error.clamp(-0.2 * self.period, 0.2 * self.period);
+            // Smoothing is for jitter only. Left to itself the stamp would trail a slower
+            // source by tens of milliseconds, swelling the delay and then snapping back.
+            (expected + 0.05 * error).max(arrival - MAX_LAG)
         };
         self.t = Some(now);
         now
@@ -290,6 +296,22 @@ mod tests {
             s = n;
         }
         assert_eq!(used, vec![2, 1, 0]);
+    }
+
+    #[test]
+    fn a_slower_stretch_does_not_leave_the_clock_behind() {
+        let p = 1.0 / 30.0;
+        let mut c = SourceClock::new(p);
+        let (mut t, mut worst) = (0.0, 0.0f64);
+        // Steady, then the game dips to 20 and 24 fps, then steady again.
+        for (gap, frames) in [(p, 60), (0.05, 60), (p, 60), (1.0 / 24.0, 60), (p, 60)] {
+            for _ in 0..frames {
+                t += gap;
+                worst = worst.max(t - c.tick(t));
+            }
+        }
+        assert!(worst < 0.009, "stamps fell {:.0} ms behind", worst * 1000.0);
+        assert!((c.period - p).abs() < 0.002);
     }
 
     #[test]

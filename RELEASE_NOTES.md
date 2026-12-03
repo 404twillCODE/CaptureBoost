@@ -1,3 +1,3 @@
-## What's new in 0.3.4
+## What's new in 0.3.5
 
-- Frame generation is now given the multiplier before its model loads, as NVIDIA's own sample does. This is an attempt at the "GPU's AI processing crashed" problem; it is not confirmed to fix it. If you still see it, press **Copy log** and send it.
+- Fixes a timing bug: when the game's frame rate dipped or the picture stood still, the delay could swell and snap back, which showed as stutter. Dropped frames from the game or capture card can still show.
