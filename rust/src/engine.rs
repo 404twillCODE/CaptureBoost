@@ -568,7 +568,7 @@ impl Pipeline {
         if s.multiplier > 1 {
             let size = if s.fg_first { (w, h) } else { output };
             log::info!("loading frame generation {}x{} mode {}", size.0, size.1, s.fg_quality);
-            match nv::FrameGen::new(rt, size.0, size.1, s.fg_quality as u32).context("loading frame generation") {
+            match nv::FrameGen::new(rt, size.0, size.1, s.fg_quality as u32, s.multiplier).context("loading frame generation") {
                 Ok(effect) => fg = Some(effect),
                 Err(e) if fatal(&e) => return Err(e),
                 Err(e) => {

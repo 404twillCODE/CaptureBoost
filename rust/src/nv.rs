@@ -347,7 +347,7 @@ pub struct FrameGen {
 }
 
 impl FrameGen {
-    pub fn new(rt: &Runtime, w: u32, h: u32, mode: u32) -> Result<FrameGen> {
+    pub fn new(rt: &Runtime, w: u32, h: u32, mode: u32, multiplier: u32) -> Result<FrameGen> {
         let effect = Effect::new(rt, "VideoFrameGeneration")?;
         let previous = rt.gpu_frame(w, h)?;
         let current = rt.gpu_frame(w, h)?;
@@ -357,6 +357,8 @@ impl FrameGen {
         effect.u32(c"InputWidth", w)?;
         effect.u32(c"InputHeight", h)?;
         effect.u32(c"Mode", mode)?;
+        // NVIDIA's own sample sets this before loading.
+        effect.u32(c"FrameMultiplier", multiplier)?;
         effect.u32(c"AutomaticShotChangeDetectionEnabled", 1)?;
         effect.load()?;
         effect.image(c"DstImage0", &output)?;
