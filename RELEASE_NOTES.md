@@ -1,6 +1,6 @@
-## What's new in 0.4.1
+## What's new in 0.4.2
 
-- Full screen no longer shows a thin line and rounded corners around the edge.
-- In full screen the window buttons and the fps pill hide after 1.5 seconds without mouse movement, and come back when you move it.
-- The island closes much quicker when you move off it.
-- Warnings have a close button. Notes that a setting was lowered also disappear after 8 seconds.
+This version does not claim to lower the delay. It measures it better, so the next change can aim at the right part.
+
+- The log's figures line now shows the delay for real (not generated) pictures, how long the app holds them, and how old each picture is when the card's driver hands it over (if the driver says).
+- The capture and pacing threads now ask Windows for media-playback priority.

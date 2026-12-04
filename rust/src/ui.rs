@@ -1506,7 +1506,7 @@ fn save_png(path: &std::path::Path, image: &egui::ColorImage) -> anyhow::Result<
 
 fn figures(s: &engine::Stats) -> String {
     format!(
-        "figures: in {:.1} fps, out {:.1} fps, AI {:.1} ms, delay {:.1} ms, convert {:.1} ms, worst gap {:.1} ms, skipped {}/{}, {:?} -> {:?}",
+        "figures: in {:.1} fps, out {:.1} fps, AI {:.1} ms, delay {:.1} ms, convert {:.1} ms, worst gap {:.1} ms, skipped {}/{}, {:?} -> {:?}; real pictures {:.1} ms, held {:.1} + {:.1} ms, age from device {}",
         s.input_gap.fps(),
         s.output_gap.fps(),
         s.ai.mean(),
@@ -1516,7 +1516,11 @@ fn figures(s: &engine::Stats) -> String {
         s.skipped_input,
         s.skipped_output,
         s.source,
-        s.output
+        s.output,
+        s.real.mean(),
+        s.hold.0,
+        s.hold.1,
+        if s.age.values().next().is_some() { format!("{:.1} ms", s.age.mean()) } else { "unknown".into() }
     )
 }
 
