@@ -6,6 +6,7 @@ mod capture;
 mod diag;
 mod engine;
 mod install;
+mod island;
 mod logic;
 mod nv;
 mod ui;
@@ -67,13 +68,16 @@ fn main() {
         self_test: flag("--run-self-test"),
         example_update: flag("--example-update"),
         copy_log: flag("--copy-log"),
+        screen: value("--screen"),
     };
     update::clean_up();
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("CaptureBoost")
+            // The app draws its own window buttons, so the picture reaches every edge.
+            .with_decorations(false)
             .with_icon(icon())
-            .with_inner_size([1280.0, if flag("--tall") { 1180.0 } else { 760.0 }])
+            .with_inner_size([1280.0, if flag("--tall") { 1180.0 } else { 720.0 }])
             .with_min_inner_size([720.0, 480.0]),
         vsync: ui::saved_vsync(),
         ..Default::default()

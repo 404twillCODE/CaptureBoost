@@ -81,7 +81,7 @@ footer{margin-top:80px;border-top:1px solid var(--line);padding:30px 0 50px;colo
 <a class="btn ghost" href="https://github.com/404twillCODE/CaptureBoost">View the source</a>
 <p class="note">Free · written in Rust · no installer · RTX GPU required</p>
 </header>
-<img class="shot" src="img/watch.png" alt="CaptureBoost showing its test pattern with the control bar">
+<img class="shot" src="img/watch.png" alt="CaptureBoost showing its test pattern full window">
 <p class="note">Screenshots use the app's built-in test pattern.</p>
 
 <section id="features" class="reveal">
@@ -93,7 +93,7 @@ footer{margin-top:80px;border-top:1px solid var(--line);padding:30px 0 50px;colo
 <div class="card"><h3>One-click presets</h3><p>30 → 60, 30 → 90, 30 → 120, 60 → 120, or lowest delay.</p></div>
 <div class="card"><h3>Optional AI upscaling</h3><p>RTX Video Super Resolution up to 4K, for capture cards whose picture looks soft. Off unless you want it.</p></div>
 <div class="card"><h3>Live compare</h3><p>Drag a line across the picture to see the original against the enhanced image.</p></div>
-<div class="card"><h3>Performance overlay</h3><p>Frame rates, AI time, delay and skipped frames, with live graphs.</p></div>
+<div class="card"><h3>Stats screen</h3><p>Frame rate, graphics card time, delay, skipped frames and a live frame pacing chart.</p></div>
 <div class="card"><h3>Sound that stays in sync</h3><p>Finds the card's sound input and delays it to match the picture. Volume, mute and manual offset.</p></div>
 <div class="card"><h3>Looks after itself</h3><p>If the GPU can't keep up, it lowers settings step by step and tells you.</p></div>
 <div class="card"><h3>Updates itself</h3><p>Tells you when a new version is out, shows the patch notes and installs it on one click.</p></div>
@@ -102,12 +102,12 @@ footer{margin-top:80px;border-top:1px solid var(--line);padding:30px 0 50px;colo
 </section>
 
 <section class="reveal">
-<h2>Settings</h2><p class="sub">Slides in over the video.</p>
-<img class="shot" src="img/settings.png" alt="Settings panel" loading="lazy">
+<h2>The controls</h2><p class="sub">Point at the island at the top. The game keeps running.</p>
+<img class="shot" src="img/settings.png" alt="The control island over the picture" loading="lazy">
 </section>
 <section class="reveal">
-<h2>Performance and compare</h2><p class="sub">Press <kbd>P</kbd> or <kbd>C</kbd>.</p>
-<div class="grid"><img class="shot" src="img/perf.png" alt="Performance overlay" loading="lazy"><img class="shot" src="img/compare.png" alt="Compare view" loading="lazy"></div>
+<h2>Stats and compare</h2><p class="sub">Stats are under Help; press <kbd>C</kbd> to compare.</p>
+<div class="grid"><img class="shot" src="img/perf.png" alt="Stats in the island" loading="lazy"><img class="shot" src="img/compare.png" alt="Compare view" loading="lazy"></div>
 </section>
 
 <section id="settings" class="reveal">
@@ -154,11 +154,11 @@ footer{margin-top:80px;border-top:1px solid var(--line);padding:30px 0 50px;colo
 <li><a href="https://github.com/404twillCODE/CaptureBoost/releases/latest/download/CaptureBoost.exe">Download <b>CaptureBoost.exe</b></a> and run it. It is unsigned, so SmartScreen may warn you: <b>More info → Run anyway</b> if you trust the source.</li>
 <li>Press <b>Download and start</b>. It fetches NVIDIA's runtime (about 420 MB) from NVIDIA, once.</li>
 <li>Close OBS or anything else using the card.</li>
-<li>Open Settings, pick your card, then choose a frame rate such as <b>30 → 120</b>.</li>
+<li>Point at the island at the top, pick your card under Source (the screen icon), then choose a Frame rate such as <b>30 → 120</b>.</li>
 </ol></div>
 <div class="grid" style="margin-top:14px">
 <div class="card"><h3>You need</h3><p>Windows 10 or 11 (64-bit)<br>NVIDIA RTX GPU (40 or 50 series for frame generation)<br>A recent NVIDIA driver (570.65 or newer)<br>A capture card Windows sees as a camera</p></div>
-<div class="card"><h3>Keys</h3><p><kbd>F</kbd> fullscreen · <kbd>S</kbd> settings · <kbd>P</kbd> performance · <kbd>C</kbd> compare · <kbd>M</kbd> mute · <kbd>Esc</kbd> back</p></div>
+<div class="card"><h3>Keys</h3><p><kbd>Esc</kbd> or <kbd>S</kbd> controls and back · <kbd>F</kbd> fullscreen · <kbd>C</kbd> compare · <kbd>M</kbd> mute · <kbd>P</kbd> keep frame rate on screen</p></div>
 <div class="card"><h3>Tested on</h3><p>RTX 5080 with an Elgato 4K S. Other cards and GPUs have had little or no testing, so please report what you find.</p></div>
 </div>
 </section>
@@ -168,7 +168,7 @@ footer{margin-top:80px;border-top:1px solid var(--line);padding:30px 0 50px;colo
 <details><summary>Is it faster than other capture viewers?</summary><p>That hasn't been measured side by side, so no claim is made. Try both with a slow-motion video of the console's screen next to the app, and please share the result.</p></details>
 <details><summary>Does frame generation add delay?</summary><p>Yes. It needs the next real frame before it can create the one in between. Use Lowest delay for competitive play, or your card's HDMI passthrough.</p></details>
 <details><summary>Why does upscaling look subtle?</summary><p>If the source already matches your screen there is little to gain. Upscaling helps most when the capture is smaller than the screen. Use Compare to check.</p></details>
-<details><summary>Something is wrong</summary><p>Press Copy log, on the warning or in Settings under Help, and paste it into your message. It lists your PC hardware, driver, device names, settings and what you did in the app, so read it before posting it in a public issue.</p></details>
+<details><summary>Something is wrong</summary><p>Press Copy log, on the warning or in the island under Help, and paste it into your message. It lists your PC hardware, driver, device names, settings and what you did in the app, so read it before posting it in a public issue.</p></details>
 <details><summary>What does it send over the internet?</summary><p>It downloads NVIDIA's files once from pypi.nvidia.com, and asks GitHub for the latest version when it starts (you can switch that off). An update is downloaded only when you press Install. Video and sound are not recorded or uploaded.</p></details>
 <details><summary>How do I uninstall?</summary><p>Delete the exe and <code>%LOCALAPPDATA%\CaptureBoost</code>.</p></details>
 </section>

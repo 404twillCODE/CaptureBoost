@@ -82,6 +82,8 @@ pub struct Frame {
     pub original: Arc<Picture>,
     stamp: f64,
     due: f64,
+    /// From a still screen, so a long gap before it is no stutter.
+    still: bool,
     /// When the capture device handed over the source frame.
     pub arrived: Instant,
 }
@@ -180,6 +182,7 @@ struct Raw {
     /// The clock's slack, and when the frame was handed on.
     slack: f64,
     published: f64,
+    still: bool,
     arrived: Instant,
 }
 
@@ -207,7 +210,7 @@ impl Shared {
         self.epoch.elapsed().as_secs_f64()
     }
 
-    fn publish(&self, picture: Picture, clock: &mut SourceClock, arrived: Instant) {
+    fn publish(&self, picture: Picture, clock: &mut SourceClock, arrived: Instant, still: bool) {
         let now = self.now();
         self.stats.lock().unwrap().convert.push(arrived.elapsed().as_secs_f64() * 1000.0);
         let stamp = clock.tick(now);
@@ -215,14 +218,14 @@ impl Shared {
             let mut stats = self.stats.lock().unwrap();
             if let Some(last) = stats.last_input.replace(now) {
                 let gap = (now - last) * 1000.0;
-                if gap > 1250.0 * clock.period && gap < 1000.0 {
+                if !still && gap > 1250.0 * clock.period && gap < 1000.0 {
                     stats.hitches.late_input += 1;
                     stats.hitches.worst_input = stats.hitches.worst_input.max(gap);
                 }
                 stats.input_gap.push(gap);
             }
         }
-        let raw = Raw { picture: Arc::new(picture), stamp, period: clock.period, slack: clock.slack, published: now, arrived };
+        let raw = Raw { picture: Arc::new(picture), stamp, period: clock.period, slack: clock.slack, published: now, still, arrived };
         let replaced = self.latest.0.lock().unwrap().replace(raw).is_some();
         if replaced {
             self.stats.lock().unwrap().skipped_input += 1;
@@ -299,7 +302,7 @@ impl Engine {
         if let Some(last) = stats.last_output.replace(now) {
             let gap = (now - last) * 1000.0;
             let usual = stats.output_gap.mean();
-            if usual > 0.0 && gap > 1.5 * usual && gap < 1000.0 {
+            if !frame.still && usual > 0.0 && gap > 1.5 * usual && gap < 1000.0 {
                 stats.hitches.late_output += 1;
                 stats.hitches.worst_output = stats.hitches.worst_output.max(gap);
             }
@@ -426,7 +429,8 @@ fn capture_thread(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
             let capped = vsync && refresh > 0.0 && refresh * signal.get() * every < 1.9;
             let even = smooth && multiplier > 1 && !capped;
             clock.borrow_mut().slack = if even { signal.get().min(1.0 / 60.0) } else { 0.0 };
-            shared.publish(Picture::new(rgba, width, height), &mut clock.borrow_mut(), arrived);
+            let still = every > 1.0 && repeats.still;
+            shared.publish(Picture::new(rgba, width, height), &mut clock.borrow_mut(), arrived, still);
         });
         drop(owner);
         let Err(e) = result else { return };
@@ -469,7 +473,7 @@ fn test_pattern(shared: &Shared, stop: &AtomicBool) {
     let mut clock = SourceClock::new(1.0 / 60.0);
     let (mut i, mut due) = (0, Instant::now());
     while !stop.load(Relaxed) {
-        shared.publish(test_frame(i, 1280, 720), &mut clock, Instant::now());
+        shared.publish(test_frame(i, 1280, 720), &mut clock, Instant::now(), false);
         i += 1;
         due += Duration::from_micros(16_667);
         std::thread::sleep(due.saturating_duration_since(Instant::now()));
@@ -756,7 +760,7 @@ fn process(shared: Arc<Shared>) {
             }
             slot.take()
         };
-        let Some(Raw { picture, stamp, period, slack, published, arrived }) = raw else { continue };
+        let Some(Raw { picture, stamp, period, slack, published, still, arrived }) = raw else { continue };
         let user = shared.settings.lock().unwrap().clone();
         let (w, h) = (picture.width, picture.height);
         let blocked = upscaling_blocked();
@@ -775,7 +779,7 @@ fn process(shared: Arc<Shared>) {
                 let mut stats = shared.stats.lock().unwrap();
                 (stats.source, stats.output) = ((w, h), (w, h));
             }
-            shared.enqueue([Frame { picture: picture.clone(), original: picture.clone(), stamp, due: stamp, arrived }]);
+            shared.enqueue([Frame { picture: picture.clone(), original: picture.clone(), stamp, due: stamp, still, arrived }]);
         };
         let rt = match &runtime {
             Ok(rt) => rt,
@@ -840,7 +844,7 @@ fn process(shared: Arc<Shared>) {
                 // Load time would distort the timing, so that frame is not shown.
                 if !loading {
                     let original = picture.clone();
-                    shared.enqueue([Frame { picture: out, original, stamp, due: stamp + wait + offset, arrived }]);
+                    shared.enqueue([Frame { picture: out, original, stamp, due: stamp + wait + offset, still, arrived }]);
                 }
             })?;
             Ok(started.elapsed().as_secs_f64())

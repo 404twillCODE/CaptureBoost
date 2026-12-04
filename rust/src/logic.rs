@@ -147,24 +147,39 @@ pub struct Repeats {
     taken: Option<f64>,
     /// The picture before was held a signal frame too long, so the next may follow at once.
     owed: bool,
+    /// Pictures passed on in a row without clear movement.
+    calm: u32,
     /// The last frame was passed on for being overdue, although it did differ from the one
     /// before: a change too small to count as movement.
     pub quiet: bool,
+    /// The last frame was passed on only so a still screen keeps coming, so the longer
+    /// gap before it is on purpose.
+    pub still: bool,
 }
 
+/// This many pictures without clear movement and they are passed on at the game's rate.
+const CALM: u32 = 3;
+
 impl Repeats {
-    /// `period` is half a game frame. A still picture is passed on every third.
+    /// `period` is half a game frame. A picture with no clear movement is passed on every
+    /// third, and after a few of those at the game's own rate: it may be moving too slightly
+    /// to tell, and the output must not stay low.
     pub fn is_new(&mut self, rgba: &[u8], time: f64, period: f64) -> bool {
         let sample = sample(rgba);
         let since = self.taken.map_or(f64::MAX, |t| time - t);
         let moved = moved(&sample, &self.sample);
         // A game frame lasts two periods. The margins allow for uneven arrival.
         let soonest = if self.owed { 0.5 } else { 1.3 };
-        let new = (moved && since > soonest * period) || since > 2.5 * period;
+        let overdue = if self.calm < CALM { 2.5 } else { 1.6 };
+        let new = (moved && since > soonest * period) || since > overdue * period;
         self.quiet = new && !moved && sample != self.sample;
+        self.still = new && !moved;
         if new {
             // Three signal frames for one picture: the next one is usually only sent once.
-            self.owed = moved && since > 2.5 * period && since < 4.0 * period;
+            // At the faster rate, one taken without movement may be a repeat, with the new
+            // picture right behind it.
+            self.owed = (moved && since > 2.5 * period && since < 4.0 * period) || (!moved && self.calm >= CALM);
+            self.calm = if moved { 0 } else { self.calm.saturating_add(1) };
             (self.sample, self.taken) = (sample, Some(time));
         }
         new
@@ -328,8 +343,38 @@ mod tests {
         // A 30 fps game: the picture changes on every second frame.
         let taken: Vec<usize> = (0..12).filter(|&i| r.is_new(&vec![(i / 2 * 40) as u8; 40_000], i as f64 * p, p)).collect();
         assert_eq!(taken, vec![0, 2, 4, 6, 8, 10]);
-        let still: Vec<usize> = (12..20).filter(|&i| r.is_new(&vec![200; 40_000], i as f64 * p, p)).collect();
+        // A moving picture is never called still, or real stutters would go unlogged.
+        let mut moving = Repeats::default();
+        for i in 0..12 {
+            if moving.is_new(&vec![(i / 2 * 40) as u8; 40_000], i as f64 * p, p) {
+                assert!(!moving.still);
+            }
+        }
+        let mut flagged = Vec::new();
+        let still: Vec<usize> = (12..20)
+            .filter(|&i| {
+                let new = r.is_new(&vec![200; 40_000], i as f64 * p, p);
+                if new {
+                    flagged.push(r.still);
+                }
+                new
+            })
+            .collect();
         assert_eq!(still, vec![13, 16, 19]);
+        // It is the picture already on screen, so all of these are repeats of a still one.
+        assert_eq!(flagged, vec![true, true, true]);
+    }
+
+    #[test]
+    fn slight_movement_keeps_the_games_rate() {
+        let p = 1.0 / 60.0;
+        let mut r = Repeats::default();
+        // A 30 fps picture that changes by too little to count as movement.
+        let faint = |i: usize| vec![100 + (i / 2) as u8 % 2; 40_000];
+        let taken: Vec<usize> = (0..18).filter(|&i| r.is_new(&faint(i), i as f64 * p, p)).collect();
+        assert_eq!(taken, vec![0, 3, 6, 9, 11, 13, 15, 17]);
+        // Clear movement straight after is taken at once.
+        assert!(r.is_new(&vec![200; 40_000], 18.0 * p, p));
     }
 
     #[test]

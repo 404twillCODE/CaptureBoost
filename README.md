@@ -20,7 +20,7 @@ A small Windows capture card viewer with RTX frame generation, written in Rust. 
 - **Made for 30 fps games:** consoles send each frame twice, so repeats are dropped before generating
 - **Presets:** 30 → 60, 30 → 90, 30 → 120, 60 → 120, lowest delay
 - **Optional AI upscaling** with RTX Video Super Resolution up to 4K, plus denoise and sharpen
-- **Live settings**, fullscreen, before/after compare and a performance overlay
+- **An island of controls** at the top of the picture: point at it and it drops down, move away and it goes. Live changes, fullscreen, before/after compare and frame pacing figures
 - **Sound passthrough** delayed to match the picture
 - **Automatic step-down** when the GPU can't keep up
 - **In-app updates** with patch notes (it asks GitHub at start; can be switched off)
@@ -30,9 +30,9 @@ A small Windows capture card viewer with RTX frame generation, written in Rust. 
 1. [Download CaptureBoost.exe](https://github.com/404twillCODE/CaptureBoost/releases/latest/download/CaptureBoost.exe) and run it. It is unsigned, so SmartScreen may warn: **More info > Run anyway** if you trust the source.
 2. Press **Download and start**. NVIDIA's runtime (about 420 MB) is downloaded from NVIDIA once.
 3. Close OBS or anything else using the card.
-4. Open **Settings**, pick your card, then choose a frame rate such as **30 → 120**.
+4. Point at the island at the top of the window, pick your card under the screen icon (**Source**), then choose a **Frame rate** such as **30 → 120**.
 
-Keys: `F` fullscreen, `S` settings, `P` performance, `C` compare, `M` mute, `Esc` back.
+Keys: `Esc` or `S` opens the controls and goes back, `F` fullscreen, `C` compare, `M` mute, `P` keep the frame rate on screen.
 
 ## Frame rate settings
 
@@ -69,7 +69,7 @@ Tested on an RTX 5080 with an Elgato 4K S. Other hardware has had little or no t
 
 ## If something goes wrong
 
-Press **Copy log**, on the warning itself or in Settings under Help, and paste it into your message. It lists your PC's PC hardware, driver, device names, settings and what you did in the app (your Windows account name is removed), so read it before posting it publicly.
+Press **Copy log**, on the warning itself or in the island under Help, and paste it into your message. It lists your PC hardware, driver, device names, settings and what you did in the app (your Windows account name is removed), so read it before posting it publicly.
 
 Uninstall by deleting the exe and `%LOCALAPPDATA%\CaptureBoost`.
 

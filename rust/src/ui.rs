@@ -1,17 +1,16 @@
-//! The single window: video behind, animated controls on top.
+//! The single window: the picture, and an island of controls at its top.
 
 use crate::engine::{Engine, TEST_PATTERN};
+use crate::island::{Block, Content, Event, Head, Island, Slider, Tile};
 use crate::logic::*;
 use crate::video::Video;
 use crate::widgets::*;
 use crate::{audio, capture, diag, engine, install, update};
-use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Id, Rect, RichText, Sense, Stroke, ViewportCommand};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, Id, Key, Rect, Sense, Stroke, Ui, ViewportCommand};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-
-const PANEL: f32 = 320.0;
 
 /// Command line options used for testing without clicking.
 #[derive(Default, Clone)]
@@ -30,6 +29,8 @@ pub struct Automation {
     pub self_test: bool,
     pub example_update: bool,
     pub copy_log: bool,
+    /// Open the island on this view, for screenshots.
+    pub screen: Option<String>,
 }
 
 #[derive(Default)]
@@ -50,9 +51,160 @@ struct Updates {
     installed: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum View {
+    Picture,
+    Sound,
+    Source,
+    Help,
+    Rate,
+    MoreRates,
+    Sharpness,
+    More,
+    Fine,
+    FgQuality,
+    Quality,
+    Cleanup,
+    SoundMore,
+    SoundFrom,
+    Device,
+    Mode,
+    Stats,
+    App,
+    Update,
+}
+
+/// The four sections, in the order of their icons.
+const TABS: [View; 4] = [View::Picture, View::Sound, View::Source, View::Help];
+
+impl View {
+    /// What Back leads to; the four sections have nothing behind them.
+    fn parent(self) -> Option<View> {
+        use View::*;
+        match self {
+            Picture | Sound | Source | Help => None,
+            Rate | Sharpness | More => Some(Picture),
+            MoreRates => Some(Rate),
+            Fine | FgQuality => Some(More),
+            Quality | Cleanup => Some(Fine),
+            SoundMore => Some(Sound),
+            SoundFrom => Some(SoundMore),
+            Device | Mode => Some(Source),
+            Stats | App => Some(Help),
+            Update => Some(App),
+        }
+    }
+
+    fn title(self) -> &'static str {
+        use View::*;
+        match self {
+            Picture => "Picture",
+            Sound => "Sound",
+            Source => "Source",
+            Help => "Help",
+            Rate => "Frame rate",
+            MoreRates => "More rates",
+            Sharpness => "Sharpness",
+            More => "Picture",
+            Fine => "Fine tuning",
+            FgQuality => "New frame quality",
+            Quality => "Upscale quality",
+            Cleanup => "Clean up",
+            SoundMore => "Sound",
+            SoundFrom => "Sound from",
+            Device => "Device",
+            Mode => "Capture mode",
+            Stats => "Stats",
+            App => "App",
+            Update => "Update",
+        }
+    }
+}
+
+/// What pressing something in the island does.
+#[derive(Clone, PartialEq, Debug)]
+enum Cmd {
+    Go(View),
+    Compare,
+    Fullscreen,
+    Preset(bool, u32),
+    Scale(usize),
+    Quality(usize),
+    Natural,
+    Cleanup(usize),
+    FgFirst,
+    Smooth,
+    FgQuality(usize),
+    Game30,
+    Vsync,
+    AutoReduce,
+    ShowStats,
+    Volume(i32),
+    Mute,
+    AvSync,
+    Offset(i32),
+    SoundFrom(String),
+    Device(String),
+    Mode(String),
+    Rescan,
+    CopyLog,
+    SelfTest,
+    OpenFolder,
+    CheckUpdate,
+    CheckAtStart,
+    Install,
+    Later,
+    Restart,
+    RetryUpscale,
+}
+
+fn link(label: &str, value: impl Into<String>, cmd: Cmd) -> Block<Cmd> {
+    Block::Link { label: label.into(), value: value.into(), primary: false, cmd }
+}
+
+fn into_view(label: &str, value: &str, view: View) -> Block<Cmd> {
+    let value = if value.is_empty() { "\u{203a}".into() } else { format!("{value}  \u{203a}") };
+    link(label, value, Cmd::Go(view))
+}
+
+fn toggle(label: &str, on: bool, cmd: Cmd) -> Block<Cmd> {
+    Block::Toggle { label: label.into(), on, cmd }
+}
+
+fn choice(label: impl Into<String>, note: &str, chosen: bool, cmd: Cmd) -> Block<Cmd> {
+    Block::Choice { label: label.into(), note: note.into(), chosen, cmd }
+}
+
+fn tile(label: &str, value: impl Into<String>, width: f32, cmd: Cmd) -> Tile<Cmd> {
+    Tile::Press { label: label.into(), value: value.into(), width, cmd }
+}
+
+fn more(view: View) -> Tile<Cmd> {
+    tile("More", "\u{2026}", 84.0, Cmd::Go(view))
+}
+
+fn words(text: impl Into<String>, colour: Color32) -> Block<Cmd> {
+    Block::Text { text: text.into(), colour }
+}
+
+/// The figures the screens show, copied once per frame.
+#[derive(Default)]
+struct Now {
+    fps: f64,
+    input_fps: f64,
+    delay: f64,
+    ai: f64,
+    skipped: u64,
+    source: (u32, u32),
+    gaps: Vec<f64>,
+    screen: u32,
+    refresh: u32,
+    modes: Vec<String>,
+    mode: String,
+}
+
 pub struct App {
     updates: Arc<Mutex<Updates>>,
-    show_update: bool,
     offered: bool,
     settings: Settings,
     automation: Automation,
@@ -67,7 +219,15 @@ pub struct App {
     audio_note: String,
     devices: Vec<String>,
     inputs: Vec<String>,
-    show_settings: bool,
+    island: Island<Cmd>,
+    /// The section last looked at, which hovering brings back.
+    tab: usize,
+    /// The list open inside that section.
+    sub: Option<View>,
+    /// A pick was made: go back at this time, so the tick is seen first.
+    back_at: Option<Instant>,
+    /// When the controls last took a click, so the next one is not read as a double.
+    used: Instant,
     compare: bool,
     split: f32,
     last_activity: Instant,
@@ -104,7 +264,7 @@ pub fn saved_vsync() -> bool {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, automation: Automation) -> App {
         theme(&cc.egui_ctx);
-        dark_title_bar(cc);
+        dark_border(cc);
         let mut settings = load_settings();
         let devices = capture::devices();
         log::info!("capture devices: {devices:?}");
@@ -120,12 +280,25 @@ impl App {
         if automation.demo {
             settings.device = TEST_PATTERN.into();
         }
-        let show_settings = automation.settings_open;
         settings.show_stats |= automation.stats_open;
+        let start = match automation.screen.as_deref() {
+            Some("rate") => Some(View::Rate),
+            Some("sharpness") => Some(View::Sharpness),
+            Some("motion") => Some(View::More),
+            Some("fine") => Some(View::Fine),
+            Some("sound") => Some(View::Sound),
+            Some("source") => Some(View::Source),
+            Some("mode") => Some(View::Mode),
+            Some("help") => Some(View::Help),
+            Some("stats") => Some(View::Stats),
+            Some("app") => Some(View::App),
+            Some("update") => Some(View::Update),
+            Some(_) => Some(View::Picture),
+            None => automation.settings_open.then_some(View::Picture),
+        };
         let compare = automation.compare;
         let mut app = App {
             updates: Default::default(),
-            show_update: false,
             offered: false,
             settings,
             engine: None,
@@ -139,7 +312,11 @@ impl App {
             audio_note: String::new(),
             devices,
             inputs: audio::inputs(),
-            show_settings,
+            island: Island::default(),
+            tab: 0,
+            sub: None,
+            back_at: None,
+            used: Instant::now(),
             compare,
             split: 0.5,
             last_activity: Instant::now(),
@@ -157,6 +334,9 @@ impl App {
             hitched: Instant::now(),
             automation,
         };
+        if let Some(view) = start {
+            app.open(view);
+        }
         if app.automation.fullscreen {
             cc.egui_ctx.send_viewport_cmd(ViewportCommand::Fullscreen(true));
         }
@@ -226,65 +406,6 @@ impl App {
         });
     }
 
-    /// Patch notes, and the button that installs a newer version.
-    fn update_window(&mut self, ctx: &egui::Context) {
-        let (release, note, busy, installed) = {
-            let u = self.updates.lock().unwrap();
-            (u.release.clone(), u.note.clone(), u.busy, u.installed)
-        };
-        if installed {
-            // This runs every frame until the window closes: start the new copy once.
-            self.updates.lock().unwrap().installed = false;
-            // Releases the capture card before the new copy asks for it.
-            self.restart(ctx);
-            return;
-        }
-        let Some(release) = release else { return };
-        // Offer a newer version once per start.
-        if release.is_newer() && !self.offered {
-            (self.offered, self.show_update) = (true, true);
-        }
-        let t = ctx.animate_bool_with_time(Id::new("update"), self.show_update, 0.2);
-        if t <= 0.0 {
-            return;
-        }
-        egui::Area::new(Id::new("update window"))
-            .anchor(Align2::CENTER_CENTER, vec2(0.0, (1.0 - t) * 24.0))
-            .order(egui::Order::Tooltip)
-            .show(ctx, |ui| {
-                ui.set_opacity(t);
-                card().inner_margin(20.0).show(ui, |ui| {
-                    ui.set_width(420.0);
-                    let newer = release.is_newer();
-                    let title = if newer { "Update available" } else { "What's new" };
-                    ui.label(RichText::new(title).size(20.0).strong());
-                    caption(ui, &format!("{}  (you have v{})", release.tag_name, update::VERSION));
-                    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                        for line in release.body.as_deref().unwrap_or("No notes.").lines() {
-                            match line.strip_prefix("## ") {
-                                Some(head) => ui.label(RichText::new(head).strong()),
-                                None => ui.label(line.replace("- ", "•  ").replace("**", "")),
-                            };
-                        }
-                    });
-                    if busy || note.starts_with("Update failed") {
-                        caption(ui, &note);
-                    }
-                    if note.starts_with("Update failed") {
-                        self.copy_log_button(ui);
-                    }
-                    ui.horizontal(|ui| {
-                        if newer && ui.add_enabled(!busy, egui::Button::new("Install and restart")).clicked() {
-                            self.install_update(release.clone(), ctx);
-                        }
-                        if ui.button(if newer { "Later" } else { "Close" }).clicked() {
-                            self.show_update = false;
-                        }
-                    });
-                });
-            });
-    }
-
     fn start_engine(&mut self, ctx: &egui::Context) {
         let Some(libs) = self.libs.clone() else { return };
         let repaint = ctx.clone();
@@ -320,13 +441,6 @@ impl App {
         text
     }
 
-    fn copy_log_button(&mut self, ui: &mut egui::Ui) {
-        let fresh = self.copied.is_some_and(|t| t.elapsed().as_secs() < 3);
-        if ui.button(if fresh { "Copied. Paste it to the developer" } else { "Copy log" }).clicked() {
-            self.copy_log(ui.ctx());
-        }
-    }
-
     fn copy_log(&mut self, ctx: &egui::Context) {
         log::info!("pressed: copy log");
         if let Some(audio) = &self.audio {
@@ -359,8 +473,8 @@ impl App {
                 )
             });
             let view = format!(
-                "{view}, settings panel {}, compare {}, screen {} Hz {} lines",
-                self.show_settings,
+                "{view}, island {:?}, compare {}, screen {} Hz {} lines",
+                self.island.hover.open.then(|| self.view()),
                 self.compare,
                 engine.shared.refresh.load(Relaxed),
                 engine.shared.screen.load(Relaxed)
@@ -441,7 +555,7 @@ impl App {
                 "auto" => {
                     let found = match_audio(&self.settings.device, &self.inputs);
                     if found.is_none() && self.settings.device != TEST_PATTERN {
-                        self.audio_note = "No matching sound input found. Pick one in Settings.".into();
+                        self.audio_note = "No matching sound input found. Pick one under Sound, More, Sound from.".into();
                     }
                     found
                 }
@@ -469,52 +583,538 @@ impl App {
         ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!full));
     }
 
-    fn keys(&mut self, ctx: &egui::Context) {
-        let (f, f1, esc, p, c, m) = ctx.input(|i| {
-            use egui::Key;
-            (
-                i.key_pressed(Key::F11) || i.key_pressed(Key::F),
-                i.key_pressed(Key::F1) || i.key_pressed(Key::S),
-                i.key_pressed(Key::Escape),
-                i.key_pressed(Key::P),
-                i.key_pressed(Key::C),
-                i.key_pressed(Key::M),
-            )
-        });
-        if f {
-            self.toggle_fullscreen(ctx);
+    fn now(&self) -> Now {
+        let Some(engine) = &self.engine else { return Now::default() };
+        let (modes, mode) = engine.shared.modes.lock().unwrap().clone();
+        let s = engine.shared.stats.lock().unwrap();
+        let gaps: Vec<f64> = s.output_gap.values().collect();
+        Now {
+            fps: s.output_gap.fps(),
+            input_fps: s.input_gap.fps(),
+            delay: s.total.mean(),
+            ai: s.ai.mean(),
+            skipped: s.skipped_input + s.skipped_output,
+            source: s.source,
+            gaps: gaps[gaps.len().saturating_sub(52)..].to_vec(),
+            screen: engine.shared.screen.load(Relaxed),
+            refresh: engine.shared.refresh.load(Relaxed),
+            modes,
+            mode,
         }
-        if f1 {
-            self.show_settings = !self.show_settings;
+    }
+
+    fn rate_name(&self) -> String {
+        let s = &self.settings;
+        let game = if s.game_30 { 30 } else { 60 };
+        if s.multiplier == 1 {
+            format!("{game} fps, lowest delay")
+        } else {
+            format!("{game} \u{2192} {}", game * s.multiplier)
         }
-        if esc {
-            if self.show_settings {
-                self.show_settings = false;
-            } else {
-                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+    }
+
+    fn sharpness_name(&self, now: &Now) -> String {
+        let s = &self.settings;
+        let used = if now.source.0 > 0 { fit_scale(s.scale, now.source.0, now.source.1) } else { s.scale };
+        match (used, s.cleanup) {
+            (0, 0) => "As captured".into(),
+            (0, c) => CLEANUP[c].into(),
+            (i, _) => format!("Upscaled {}", SCALES[i].1),
+        }
+    }
+
+    fn view(&self) -> View {
+        self.sub.unwrap_or(TABS[self.tab])
+    }
+
+    /// Shows a view without opening or closing the island.
+    fn go(&mut self, view: View) {
+        self.back_at = None;
+        let mut top = view;
+        while let Some(parent) = top.parent() {
+            top = parent;
+        }
+        self.tab = TABS.iter().position(|&t| t == top).unwrap_or(0);
+        self.sub = view.parent().map(|_| view);
+    }
+
+    /// Opens the island on a view and keeps it open until the picture is clicked.
+    fn open(&mut self, view: View) {
+        self.go(view);
+        self.island.hover.show();
+    }
+
+    fn back(&mut self) {
+        if let Some(parent) = self.view().parent() {
+            self.go(parent);
+        }
+    }
+
+    fn close(&mut self) {
+        self.island.hover.dismiss();
+        (self.sub, self.back_at) = (None, None);
+    }
+
+    /// The blocks of one view.
+    fn blocks(&self, view: View, now: &Now, full: bool) -> Vec<Block<Cmd>> {
+        let s = &self.settings;
+        let mut out = Vec::new();
+        match view {
+            View::Picture => {
+                out.push(Block::Tiles(vec![
+                    tile("Frame rate", self.rate_name(), 0.0, Cmd::Go(View::Rate)),
+                    tile("Sharpness", self.sharpness_name(now), 0.0, Cmd::Go(View::Sharpness)),
+                    more(View::More),
+                ]));
+            }
+            View::Rate | View::MoreRates => {
+                let rates: &[(bool, u32, &str, &str)] = if view == View::Rate {
+                    &[
+                        (true, 2, "30 \u{2192} 60", "Lightest"),
+                        (true, 3, "30 \u{2192} 90", ""),
+                        (true, 4, "30 \u{2192} 120", "Smoothest"),
+                        (false, 2, "60 \u{2192} 120", "60 fps games"),
+                        (false, 1, "Lowest delay", "No new frames"),
+                    ]
+                } else {
+                    &[
+                        (false, 3, "60 \u{2192} 180", "180 Hz or faster"),
+                        (false, 4, "60 \u{2192} 240", "240 Hz"),
+                        (true, 1, "30 fps, lowest delay", "No new frames"),
+                    ]
+                };
+                for &(thirty, multiplier, label, note) in rates {
+                    let chosen = s.game_30 == thirty && s.multiplier == multiplier;
+                    out.push(choice(label, note, chosen, Cmd::Preset(thirty, multiplier)));
+                }
+                if view == View::Rate {
+                    out.push(into_view("More rates", "", View::MoreRates));
+                }
+                let output = if s.game_30 { 30 } else { 60 } * s.multiplier;
+                if s.multiplier > 1 && now.refresh > 0 && (now.refresh + 1) % output > 2 {
+                    let text = format!("{output} fps does not divide evenly into your {} Hz screen, so motion can judder.", now.refresh);
+                    out.push(words(text, WARN));
+                }
+            }
+            View::Sharpness => {
+                let (w, h) = now.source;
+                let fill = (now.screen > 0 && h > 0).then(|| fill_screen(now.screen, h));
+                for (i, (_, name)) in SCALES.iter().enumerate() {
+                    let label = if i == 0 { "As captured" } else { name };
+                    let note = if fill == Some(i) && i > 0 {
+                        format!("Fills your {}p screen", now.screen)
+                    } else if h > 0 && fit_scale(i, w, h) != i {
+                        "Over 4K, limited".into()
+                    } else if fill.is_some_and(|f| i > f) {
+                        "Larger than your screen".into()
+                    } else {
+                        String::new()
+                    };
+                    out.push(choice(label, &note, s.scale == i, Cmd::Scale(i)));
+                }
+            }
+            View::More => {
+                out.push(toggle("Smooth pacing", s.smooth, Cmd::Smooth));
+                out.push(toggle("Compare with original", self.compare, Cmd::Compare));
+                out.push(into_view("New frame quality", FG_QUALITY[s.fg_quality], View::FgQuality));
+                out.push(into_view("Fine tuning", "", View::Fine));
+                out.push(toggle("Full screen", full, Cmd::Fullscreen));
+            }
+            View::Fine => {
+                out.push(into_view("Upscale quality", QUALITY[s.quality], View::Quality));
+                if s.scale > 0 {
+                    out.push(toggle("Natural look", s.natural, Cmd::Natural));
+                }
+                if s.scale == 0 || (now.source.0 > 0 && fit_scale(s.scale, now.source.0, now.source.1) == 0) {
+                    out.push(into_view("Clean up", CLEANUP[s.cleanup], View::Cleanup));
+                }
+                if s.multiplier > 1 {
+                    out.push(toggle("Upscale after new frames", s.fg_first, Cmd::FgFirst));
+                }
+                out.push(toggle("30 fps game", s.game_30, Cmd::Game30));
+            }
+            View::FgQuality => {
+                for (i, name) in FG_QUALITY.iter().enumerate() {
+                    out.push(choice(*name, "", s.fg_quality == i, Cmd::FgQuality(i)));
+                }
+            }
+            View::Quality => {
+                for (i, name) in QUALITY.iter().enumerate() {
+                    out.push(choice(*name, "", s.quality == i, Cmd::Quality(i)));
+                }
+            }
+            View::Cleanup => {
+                for (i, name) in CLEANUP.iter().enumerate() {
+                    out.push(choice(*name, "", s.cleanup == i, Cmd::Cleanup(i)));
+                }
+            }
+            View::Sound => {
+                out.push(Block::Tiles(vec![
+                    Tile::Slider(Slider {
+                        label: "Volume".into(),
+                        value: s.volume as i32,
+                        range: (0, 150),
+                        shown: format!("{}%", s.volume),
+                        cmd: Cmd::Volume,
+                    }),
+                    tile("Mute", if s.mute { "On" } else { "Off" }, 84.0, Cmd::Mute),
+                    more(View::SoundMore),
+                ]));
+            }
+            View::SoundMore => {
+                let from = match s.audio.as_str() {
+                    "auto" => "Automatic",
+                    "none" => "None",
+                    other => other,
+                };
+                out.push(into_view("Sound from", from, View::SoundFrom));
+                out.push(toggle("Match sound to picture", s.av_sync, Cmd::AvSync));
+                out.push(Block::Slider(Slider {
+                    label: "Extra sound delay".into(),
+                    value: s.audio_offset_ms,
+                    range: (-100, 200),
+                    shown: format!("{} ms", s.audio_offset_ms),
+                    cmd: Cmd::Offset,
+                }));
+                if let Some(audio) = &self.audio {
+                    out.push(words(format!("Playing, {:.0} ms buffered.", audio.buffered_ms()), MUTED));
+                }
+            }
+            View::SoundFrom => {
+                let names = ["auto", "none"].into_iter().map(String::from).chain(self.inputs.iter().cloned());
+                for name in names {
+                    let label = match name.as_str() {
+                        "auto" => "Automatic",
+                        "none" => "None",
+                        other => other,
+                    }
+                    .to_string();
+                    out.push(choice(label, "", s.audio == name, Cmd::SoundFrom(name)));
+                }
+            }
+            View::Source => {
+                let mode = if now.mode.is_empty() { "\u{2013}" } else { &now.mode };
+                out.push(Block::Tiles(vec![
+                    tile("Device", s.device.clone(), 0.0, Cmd::Go(View::Device)),
+                    tile("Capture mode", mode, 0.0, Cmd::Go(View::Mode)),
+                ]));
+            }
+            View::Device => {
+                for d in self.devices.iter().map(String::as_str).chain([TEST_PATTERN]) {
+                    out.push(choice(d, "", s.device == d, Cmd::Device(d.into())));
+                }
+                out.push(link("Rescan devices", "", Cmd::Rescan));
+            }
+            View::Mode => {
+                for m in &now.modes {
+                    out.push(choice(m.clone(), "", now.mode == *m, Cmd::Mode(m.clone())));
+                }
+                if now.modes.is_empty() {
+                    out.push(words("This source has no capture modes to choose from.", MUTED));
+                }
+            }
+            View::Help => {
+                let copied = self.copied.is_some_and(|t| t.elapsed().as_secs() < 3);
+                out.push(Block::Tiles(vec![
+                    tile("Something wrong?", if copied { "Copied" } else { "Copy log" }, 0.0, Cmd::CopyLog),
+                    tile("How it is running", "Stats", 0.0, Cmd::Go(View::Stats)),
+                    tile("App", "\u{2026}", 84.0, Cmd::Go(View::App)),
+                ]));
+                let newer = self.updates.lock().unwrap().release.as_ref().is_some_and(|r| r.is_newer());
+                if newer {
+                    out.push(into_view("Update available", "", View::Update));
+                }
+            }
+            View::Stats => {
+                let stat = |label: &str, value: String| Block::Stat { label: label.into(), value };
+                let budget = if now.input_fps > 0.0 { 1000.0 / now.input_fps } else { 0.0 };
+                out.push(stat("Delay in the app", format!("{:.0} ms", now.delay)));
+                out.push(stat("Graphics card, per frame", format!("{:.0} of {budget:.0} ms", now.ai)));
+                out.push(stat("Frames received", format!("{:.0} a second", now.input_fps)));
+                out.push(stat("Frames skipped", now.skipped.to_string()));
+                out.push(Block::Bars(now.gaps.clone()));
+                out.push(link("Self-test", if self.testing { "Running\u{2026}" } else { "" }, Cmd::SelfTest));
+                out.push(link("Open log folder", "", Cmd::OpenFolder));
+                if let Some(result) = self.test_result.lock().unwrap().as_deref() {
+                    out.push(words(result, TEXT));
+                }
+                out.push(words("The delay is from receiving a frame to drawing it, not console to screen.", MUTED));
+            }
+            View::App => {
+                out.push(toggle("Keep frame rate on screen", s.show_stats, Cmd::ShowStats));
+                out.push(toggle("Lower settings if too slow", s.auto_reduce, Cmd::AutoReduce));
+                out.push(toggle("VSync (after a restart)", s.vsync, Cmd::Vsync));
+                out.push(toggle("Check for updates at start", s.check_updates, Cmd::CheckAtStart));
+                let u = self.updates.lock().unwrap();
+                let version = format!("Version {}", update::VERSION);
+                match &u.release {
+                    Some(r) if r.is_newer() => out.push(into_view("Update available", &r.tag_name, View::Update)),
+                    release => {
+                        out.push(link("Check for updates", version, Cmd::CheckUpdate));
+                        if release.is_some() {
+                            out.push(into_view("What\u{2019}s new", "", View::Update));
+                        }
+                    }
+                }
+                if !u.note.is_empty() {
+                    out.push(words(u.note.clone(), MUTED));
+                }
+                out.push(words("Keys: F full screen, S or Esc controls, P keep fps on screen, C compare, M mute.", MUTED));
+            }
+            View::Update => {
+                let u = self.updates.lock().unwrap();
+                let Some(release) = &u.release else { return out };
+                let newer = release.is_newer();
+                if newer {
+                    let label = if u.busy { "Working\u{2026}" } else { "Install and restart" };
+                    out.push(Block::Link { label: label.into(), value: release.tag_name.clone(), primary: true, cmd: Cmd::Install });
+                    out.push(link("Later", "", Cmd::Later));
+                    if u.busy || u.note.starts_with("Update failed") {
+                        out.push(words(u.note.clone(), WARN));
+                    }
+                    if u.note.starts_with("Update failed") {
+                        out.push(link("Copy log", "", Cmd::CopyLog));
+                    }
+                }
+                let notes: Vec<String> = release
+                    .body
+                    .as_deref()
+                    .unwrap_or("No notes.")
+                    .lines()
+                    .map(|l| l.trim_start_matches("## ").replace("- ", "\u{2022}  ").replace("**", ""))
+                    .collect();
+                let title = format!("{} (you have v{})", release.tag_name, update::VERSION);
+                out.push(words(format!("{title}\n\n{}", notes.join("\n")), TEXT));
             }
         }
-        if p {
-            self.settings.show_stats = !self.settings.show_stats;
+        if view != View::Update {
+            self.problems(&mut out);
+        }
+        out
+    }
+
+    /// Warnings, shown inside the island while it covers the usual notice.
+    fn problems(&self, out: &mut Vec<Block<Cmd>>) {
+        let Some(engine) = &self.engine else { return };
+        let status = engine.shared.status.lock().unwrap().clone();
+        let lines: Vec<&str> =
+            [status.capture.as_str(), status.ai.as_str(), self.audio_note.as_str()].into_iter().filter(|l| !l.is_empty()).collect();
+        if lines.is_empty() {
+            return;
+        }
+        out.push(words(lines.join("\n"), WARN));
+        if engine::gpu_broken() {
+            out.push(link("Restart now", "", Cmd::Restart));
+        } else if engine::upscaling_blocked() {
+            out.push(link("Try upscaling again", "", Cmd::RetryUpscale));
+        }
+    }
+
+    /// Draws the island and does what was pressed in it.
+    fn controls(&mut self, ui: &mut Ui, full: Rect, now: &Now, alpha: f32) {
+        let ctx = ui.ctx().clone();
+        if self.back_at.is_some_and(|t| Instant::now() >= t) {
+            self.back_at = None;
+            self.back();
+        }
+        let view = self.view();
+        let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        let figures = if now.source.0 > 0 {
+            format!("{:.0} fps   {:.0} ms", now.fps, now.delay)
+        } else {
+            "CaptureBoost".into()
+        };
+        let head = match self.sub {
+            None => Head::Home { figures: figures.clone(), tab: self.tab },
+            Some(sub) => Head::Back(sub.title().into()),
+        };
+        let content = Content {
+            key: view as u32,
+            head,
+            blocks: self.blocks(view, now, fullscreen),
+            rest: figures,
+            idle_alpha: if self.settings.show_stats { 1.0 } else { alpha },
+        };
+        let was_open = self.island.hover.open;
+        let events = self.island.show(ui, full, content);
+        // Closing leaves the section, but not the list that was open inside it.
+        if was_open && !self.island.hover.open {
+            (self.sub, self.back_at) = (None, None);
+        }
+        if !events.is_empty() {
+            self.used = Instant::now();
+        }
+        for event in events {
+            match event {
+                Event::Cmd(cmd) => self.run(&ctx, cmd),
+                Event::Tab(tab) => (self.tab, self.sub, self.back_at) = (tab, None, None),
+                Event::Back => self.back(),
+            }
+        }
+    }
+
+    /// Does what was pressed.
+    fn run(&mut self, ctx: &egui::Context, cmd: Cmd) {
+        let before = self.settings.clone();
+        // A pick from a list goes back by itself.
+        let picked = matches!(
+            cmd,
+            Cmd::Preset(..)
+                | Cmd::Scale(_)
+                | Cmd::Quality(_)
+                | Cmd::Cleanup(_)
+                | Cmd::FgQuality(_)
+                | Cmd::SoundFrom(_)
+                | Cmd::Device(_)
+                | Cmd::Mode(_)
+        );
+        match cmd {
+            Cmd::Go(view) => self.go(view),
+            Cmd::Later => self.close(),
+            Cmd::Compare => {
+                self.compare = !self.compare;
+                if self.compare {
+                    self.close();
+                }
+            }
+            Cmd::Fullscreen => self.toggle_fullscreen(ctx),
+            Cmd::Preset(thirty, multiplier) => preset(&mut self.settings, thirty, multiplier),
+            Cmd::Scale(i) => self.settings.scale = i,
+            Cmd::Quality(i) => self.settings.quality = i,
+            Cmd::Natural => self.settings.natural ^= true,
+            Cmd::Cleanup(i) => self.settings.cleanup = i,
+            Cmd::FgFirst => self.settings.fg_first ^= true,
+            Cmd::Smooth => self.settings.smooth ^= true,
+            Cmd::FgQuality(i) => self.settings.fg_quality = i,
+            Cmd::Game30 => self.settings.game_30 ^= true,
+            Cmd::Vsync => self.settings.vsync ^= true,
+            Cmd::AutoReduce => self.settings.auto_reduce ^= true,
+            Cmd::ShowStats => self.settings.show_stats ^= true,
+            Cmd::Volume(v) => self.settings.volume = v.clamp(0, 150) as u32,
+            Cmd::Mute => self.settings.mute ^= true,
+            Cmd::AvSync => self.settings.av_sync ^= true,
+            Cmd::Offset(v) => self.settings.audio_offset_ms = v.clamp(-100, 200),
+            Cmd::SoundFrom(name) => self.settings.audio = name,
+            Cmd::Device(name) => self.settings.device = name,
+            Cmd::Mode(name) => self.settings.mode = name,
+            Cmd::Rescan => {
+                log::info!("pressed: rescan devices");
+                self.devices = capture::devices();
+                self.inputs = audio::inputs();
+                self.audio_key.clear();
+                if let Some(engine) = &mut self.engine {
+                    engine.restart_capture();
+                }
+            }
+            Cmd::CopyLog => self.copy_log(ctx),
+            Cmd::SelfTest => self.run_self_test(ctx),
+            Cmd::OpenFolder => {
+                let _ = std::process::Command::new("explorer").arg(install::data_dir()).spawn();
+            }
+            Cmd::CheckUpdate => {
+                self.offered = false;
+                self.check_for_update(ctx);
+            }
+            Cmd::CheckAtStart => self.settings.check_updates ^= true,
+            Cmd::Install => {
+                let release = {
+                    let u = self.updates.lock().unwrap();
+                    u.release.clone().filter(|_| !u.busy)
+                };
+                if let Some(release) = release {
+                    self.install_update(release, ctx);
+                }
+            }
+            Cmd::Restart => self.restart(ctx),
+            Cmd::RetryUpscale => engine::retry_upscaling(),
+        }
+        if picked {
+            self.back_at = Some(Instant::now() + Duration::from_millis(260));
+            ctx.request_repaint_after(Duration::from_millis(270));
+        }
+        self.changed(before);
+    }
+
+    /// Applies and saves whatever differs from `before`.
+    fn changed(&mut self, before: Settings) {
+        if self.settings == before {
+            return;
+        }
+        // Choosing an upscale or clean-up setting asks to try it again.
+        let (scale, cleanup) = (self.settings.scale, self.settings.cleanup);
+        let turned_on = (scale, cleanup) != (before.scale, before.cleanup) && (scale > 0 || cleanup > 0);
+        if turned_on && engine::upscaling_blocked() && !engine::gpu_broken() {
+            engine::retry_upscaling();
+        }
+        if self.settings.device != before.device {
+            self.settings.mode.clear();
+            if let Some(e) = &self.engine {
+                *e.shared.modes.lock().unwrap() = Default::default();
+            }
+        }
+        self.save();
+    }
+
+    fn keys(&mut self, ctx: &egui::Context) {
+        let pressed = |keys: &[Key]| ctx.input_mut(|i| keys.iter().any(|&k| i.consume_key(egui::Modifiers::NONE, k)));
+        // Tab focus would let Space press a button nobody can see is chosen.
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        if pressed(&[Key::F11, Key::F]) {
+            self.toggle_fullscreen(ctx);
+        }
+        let open = self.island.hover.open;
+        if pressed(&[Key::Escape, Key::Backspace]) {
+            if open && self.sub.is_some() {
+                self.back();
+            } else if open {
+                self.close();
+            } else if self.compare {
+                self.compare = false;
+            } else {
+                self.open(TABS[self.tab]);
+            }
+        }
+        if pressed(&[Key::F1, Key::S]) {
+            if open {
+                self.close();
+            } else {
+                self.open(TABS[self.tab]);
+            }
+        }
+        if pressed(&[Key::P]) {
+            self.settings.show_stats ^= true;
             self.save();
         }
-        if c {
-            self.compare = !self.compare;
+        if pressed(&[Key::C]) {
+            self.compare ^= true;
         }
-        if m {
-            self.settings.mute = !self.settings.mute;
+        if pressed(&[Key::M]) {
+            self.settings.mute ^= true;
             self.save();
         }
     }
 
-    fn video_area(&mut self, ui: &mut egui::Ui) {
-        let full = ui.max_rect();
+    fn video_area(&mut self, ui: &mut Ui, full: Rect) {
         ui.painter().rect_filled(full, 0.0, Color32::BLACK);
         let response = ui.interact(full, Id::new("video"), Sense::click_and_drag());
-        if response.double_clicked() {
+        if response.double_clicked() && self.used.elapsed().as_millis() > 400 {
             self.toggle_fullscreen(ui.ctx());
-        } else if response.clicked() && self.show_settings {
-            self.show_settings = false;
+        }
+        // Clicking the picture puts the island away; the right button brings it out.
+        if response.clicked() && self.island.hover.open {
+            self.used = Instant::now();
+            self.close();
+        }
+        if response.secondary_clicked() {
+            if self.island.hover.open {
+                self.close();
+            } else {
+                self.open(TABS[self.tab]);
+            }
         }
         let size = self.video.lock().unwrap().size();
         let Some((w, h)) = size else { return };
@@ -536,322 +1136,221 @@ impl App {
         if self.compare {
             let x = rect.left() + rect.width() * self.split;
             let p = ui.painter();
-            p.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(2.0, ACCENT));
-            p.circle_filled(pos2(x, rect.center().y), 9.0, ACCENT);
-            for (text, dx, align) in [("Original", -12.0, Align2::RIGHT_BOTTOM), ("Enhanced", 12.0, Align2::LEFT_BOTTOM)] {
-                p.text(pos2(x + dx, rect.bottom() - 86.0), align, text, FontId::proportional(15.0), TEXT);
-            }
+            p.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(3.0, ACCENT));
+            p.circle_filled(pos2(x, rect.center().y), 14.0, ACCENT);
+            let sheet = Sheet::new(p.clone(), full);
+            sheet.text(40.0, 664.0, Align2::LEFT_BOTTOM, 22.0, true, TEXT, "Original");
+            sheet.text(1240.0, 664.0, Align2::RIGHT_BOTTOM, 22.0, true, TEXT, "Enhanced");
         }
     }
 
-    fn status_pill(&self, ctx: &egui::Context, alpha: f32) {
-        let Some(engine) = &self.engine else { return };
-        let stats = engine.shared.stats.lock().unwrap();
-        if stats.source.0 == 0 || alpha <= 0.0 {
+    /// Warnings, and the notice while models load, under the island at rest.
+    fn notices(&mut self, ui: &mut Ui, full: Rect) {
+        // Open, the island has its own room for these.
+        if self.island.hover.open {
             return;
         }
-        let text = format!(
-            "{}p  →  {}p    {:.0} fps    {:.0} ms",
-            stats.source.1,
-            stats.output.1,
-            stats.output_gap.fps(),
-            stats.total.mean()
+        let Some(engine) = &self.engine else { return };
+        let status = engine.shared.status.lock().unwrap().clone();
+        let centre = full.center().x;
+        let mut top = full.top() + 66.0;
+        let painter = ui.painter().clone();
+        if status.loading {
+            let pill = Rect::from_min_size(pos2(centre - 115.0, top), vec2(230.0, 36.0));
+            painter.rect_filled(pill, 18.0, SURFACE);
+            painter.text(pill.center(), Align2::CENTER_CENTER, "Loading AI models\u{2026}", font(13.0, false), TEXT);
+            top += 44.0;
+        }
+        let lines: Vec<String> =
+            [status.capture, status.ai, self.audio_note.clone()].into_iter().filter(|l| !l.is_empty()).collect();
+        if lines.is_empty() {
+            return;
+        }
+        let (broken, blocked) = (engine::gpu_broken(), engine::upscaling_blocked());
+        let width = (full.width() - 48.0).min(560.0);
+        let galley = painter.layout(lines.join("\n"), font(14.0, false), WARN, width - 36.0);
+        let card = Rect::from_min_size(pos2(centre - width / 2.0, top), vec2(width, galley.size().y + 68.0));
+        let y = card.top() + galley.size().y + 22.0;
+        painter.rect_filled(card, 18.0, WARN_BACK);
+        painter.galley(card.left_top() + vec2(18.0, 12.0), galley, WARN);
+        let at = |x: f32, w: f32| Rect::from_min_size(pos2(card.left() + x, y), vec2(w, 34.0));
+        let copied = self.copied.is_some_and(|t| t.elapsed().as_secs() < 3);
+        if pill_button(ui, "notice copy", at(18.0, 130.0), if copied { "Copied" } else { "Copy log" }, false) {
+            self.copy_log(ui.ctx());
+        }
+        if broken {
+            if pill_button(ui, "notice restart", at(156.0, 140.0), "Restart now", true) {
+                self.restart(ui.ctx());
+            }
+        } else if blocked && pill_button(ui, "notice retry", at(156.0, 190.0), "Try upscaling again", true) {
+            engine::retry_upscaling();
+        }
+    }
+
+    /// First run: ask before downloading NVIDIA's files.
+    fn setup_screen(&mut self, ui: &mut Ui, full: Rect) {
+        let ctx = ui.ctx().clone();
+        let finished = self.download.lock().unwrap().result.clone();
+        if let Some(Ok(libs)) = &finished {
+            self.libs = Some(libs.clone());
+            self.start_engine(&ctx);
+            return;
+        }
+        ui.painter().rect_filled(full, 0.0, Color32::from_rgb(11, 12, 16));
+        let sheet = Sheet::new(ui.painter().clone(), full);
+        sheet.text(72.0, 40.0, Align2::LEFT_TOP, 20.0, true, ACCENT, "\u{25b2}");
+        sheet.text(100.0, 40.0, Align2::LEFT_TOP, 20.0, true, TEXT, "CaptureBoost");
+        sheet.text(72.0, 180.0, Align2::LEFT_TOP, 52.0, true, TEXT, "One download, then play.");
+        sheet.paragraph(
+            72.0,
+            274.0,
+            580.0,
+            17.0,
+            SOFT,
+            "NVIDIA's video effects (about 420 MB) will be downloaded from pypi.nvidia.com. NVIDIA's license terms apply; copies are saved next to the files.",
         );
-        drop(stats);
-        egui::Area::new(Id::new("pill")).anchor(Align2::LEFT_TOP, vec2(14.0, 14.0)).interactable(false).show(ctx, |ui| {
-            ui.set_opacity(alpha);
-            card().show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let (dot, _) = ui.allocate_exact_size(vec2(9.0, 18.0), Sense::hover());
-                    ui.painter().circle_filled(dot.center(), 4.0, ACCENT);
-                    ui.add(egui::Label::new(RichText::new(text).size(13.0)).extend());
-                });
-            });
-        });
-    }
-
-    fn performance(&self, ctx: &egui::Context) {
-        let t = ctx.animate_bool_with_time(Id::new("perf"), self.settings.show_stats, 0.2);
-        let Some(engine) = &self.engine else { return };
-        if t <= 0.0 {
+        sheet.text(72.0, 712.0, Align2::LEFT_CENTER, 13.0, false, MUTED, "Frame generation needs an RTX 40 or 50 series card.");
+        if install::missing_vc_runtime() {
+            sheet.paragraph(72.0, 356.0, 600.0, 15.0, WARN, "Install the Microsoft Visual C++ 2015-2022 x64 runtime first, then reopen.");
+            if sheet.button(ui, "runtime", 380.0, 420.0, 220.0, 56.0, "Get the runtime", false) {
+                ctx.open_url(egui::OpenUrl::new_tab("https://aka.ms/vs/17/release/vc_redist.x64.exe"));
+            }
+        }
+        let (running, done, total, step, error) = {
+            let d = self.download.lock().unwrap();
+            (d.running, d.done, d.total, d.step.clone(), d.result.clone().and_then(Result::err))
+        };
+        if running {
+            let fraction = if total > 0 { (done as f32 / total as f32).clamp(0.0, 1.0) } else { 0.0 };
+            sheet.fill(72.0, 440.0, 560.0, 12.0, 6.0, EDGE);
+            sheet.fill(72.0, 440.0, 560.0 * fraction, 12.0, 6.0, ACCENT);
+            let text = format!("{:.0}%  {step}", fraction * 100.0);
+            sheet.text(72.0, 470.0, Align2::LEFT_TOP, 15.0, false, MUTED, &text);
+            ctx.request_repaint_after(Duration::from_millis(100));
             return;
         }
-        egui::Area::new(Id::new("performance"))
-            .anchor(Align2::LEFT_TOP, vec2(14.0 - (1.0 - t) * 40.0, 62.0))
-            .show(ctx, |ui| {
-                ui.set_opacity(t);
-                card().show(ui, |ui| {
-                    ui.set_width(250.0);
-                    let s = engine.shared.stats.lock().unwrap();
-                    metric(ui, "OUTPUT", format!("{:.0}", s.output_gap.fps()), "fps", s.output_gap.values());
-                    metric(ui, "INPUT", format!("{:.0}", s.input_gap.fps()), "fps", s.input_gap.values());
-                    metric(ui, "AI PROCESSING", format!("{:.1}", s.ai.mean()), "ms", s.ai.values());
-                    metric(ui, "DELAY, CAPTURE TO DRAW", format!("{:.1}", s.total.mean()), "ms", s.total.values());
-                    caption(
-                        ui,
-                        &format!(
-                            "Slowest 1% of frame gaps: {:.1} ms\nSkipped: {} captured, {} output\n{}x{}  →  {}x{}",
-                            s.output_gap.percentile(0.99),
-                            s.skipped_input,
-                            s.skipped_output,
-                            s.source.0,
-                            s.source.1,
-                            s.output.0,
-                            s.output.1
-                        ),
-                    );
-                    if let Some(a) = &self.audio {
-                        caption(ui, &format!("Sound buffer: {:.0} ms", a.buffered_ms()));
+        if let Some(e) = error {
+            sheet.paragraph(72.0, 500.0, 600.0, 15.0, WARN, &e);
+            if sheet.button(ui, "setup copy", 72.0, 620.0, 160.0, 44.0, "Copy log", false) {
+                self.copy_log(&ctx);
+            }
+        }
+        if sheet.button(ui, "download", 72.0, 420.0, 290.0, 56.0, "Download and start", true) {
+            *self.download.lock().unwrap() = Download { running: true, ..Default::default() };
+            let state = self.download.clone();
+            std::thread::spawn(move || {
+                let progress = state.clone();
+                let result = install::install(move |done, total, step| {
+                    let mut d = progress.lock().unwrap();
+                    (d.done, d.total, d.step) = (done, total, step.into());
+                });
+                if let Err(e) = &result {
+                    log::error!("install: {e:#}");
+                }
+                let mut d = state.lock().unwrap();
+                d.running = false;
+                d.result = Some(result.map_err(|e| format!("{e:#}")));
+            });
+        }
+    }
+
+    /// Restarts after an update, and offers a newer version once per start.
+    fn updating(&mut self, ctx: &egui::Context) {
+        let (installed, newer) = {
+            let u = self.updates.lock().unwrap();
+            (u.installed, u.release.as_ref().is_some_and(|r| r.is_newer()))
+        };
+        if installed {
+            // This runs every frame until the window closes: start the new copy once.
+            self.updates.lock().unwrap().installed = false;
+            // Releases the capture card before the new copy asks for it.
+            self.restart(ctx);
+        } else if newer && !self.offered {
+            self.offered = true;
+            // Not out from under someone who is busy elsewhere in the island.
+            if !self.island.hover.open || self.sub.is_none() {
+                self.open(View::Update);
+            }
+        }
+    }
+
+    /// The app draws its own title bar: minimise, maximise and close, plus dragging and
+    /// resizing the window.
+    fn window_controls(&mut self, ui: &mut Ui, full: Rect, alpha: f32) {
+        let ctx = ui.ctx().clone();
+        let (fullscreen, maximised) =
+            ctx.input(|i| (i.viewport().fullscreen.unwrap_or(false), i.viewport().maximized.unwrap_or(false)));
+        if !fullscreen {
+            let strip = Rect::from_min_size(full.min, vec2((full.width() - 138.0).max(0.0), 32.0));
+            let drag = ui.interact(strip, Id::new("title"), Sense::click_and_drag());
+            if drag.double_clicked() && self.used.elapsed().as_millis() > 400 {
+                ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximised));
+            } else if drag.drag_started_by(egui::PointerButton::Primary) {
+                ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+            }
+        }
+        if alpha > 0.0 {
+            let mut painter = ui.painter().clone();
+            painter.set_opacity(alpha);
+            for n in 0..3 {
+                let rect = Rect::from_min_size(pos2(full.right() - 46.0 * (n + 1) as f32, full.top()), vec2(46.0, 32.0));
+                let response = ui.interact(rect, Id::new(("window button", n)), Sense::click());
+                let fill = match (response.hovered(), n) {
+                    (true, 0) => Color32::from_rgb(196, 43, 28),
+                    (true, _) => Color32::from_white_alpha(40),
+                    // A backing so they stay visible over a bright picture.
+                    (false, _) => Color32::from_black_alpha(110),
+                };
+                painter.rect_filled(rect, 0.0, fill);
+                let c = rect.center();
+                let line = Stroke::new(1.0, TEXT);
+                match n {
+                    0 => {
+                        painter.line_segment([c + vec2(-5.0, -5.0), c + vec2(5.0, 5.0)], line);
+                        painter.line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], line);
                     }
-                    caption(ui, "From receiving a frame to drawing it, not console to screen.");
-                });
-            });
-    }
-
-    fn toolbar(&mut self, ctx: &egui::Context, alpha: f32) {
-        if alpha <= 0.0 {
-            return;
-        }
-        egui::Area::new(Id::new("toolbar"))
-            .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -16.0 + (1.0 - alpha) * 30.0))
-            .show(ctx, |ui| {
-                ui.set_opacity(alpha);
-                card().show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        if tool(ui, "Settings", self.show_settings) {
-                            self.show_settings = !self.show_settings;
-                        }
-                        if tool(ui, "Performance", self.settings.show_stats) {
-                            self.settings.show_stats = !self.settings.show_stats;
-                            self.save();
-                        }
-                        if tool(ui, "Compare", self.compare) {
-                            self.compare = !self.compare;
-                        }
-                        if tool(ui, if self.settings.mute { "Muted" } else { "Mute" }, self.settings.mute) {
-                            self.settings.mute = !self.settings.mute;
-                            self.save();
-                        }
-                        let full = ui.input(|i| i.viewport().fullscreen.unwrap_or(false));
-                        if tool(ui, "Fullscreen", full) {
-                            self.toggle_fullscreen(ui.ctx());
-                        }
-                    });
-                });
-            });
-    }
-
-    fn settings_panel(&mut self, ctx: &egui::Context) {
-        let t = ctx.animate_bool_with_time(Id::new("settings"), self.show_settings, 0.22);
-        if t <= 0.0 {
-            return;
-        }
-        let eased = 1.0 - (1.0 - t).powi(3);
-        let screen = ctx.screen_rect();
-        let before = self.settings.clone();
-        let mut rescan = false;
-        let mut test = false;
-        egui::Area::new(Id::new("panel"))
-            .fixed_pos(pos2(screen.right() - PANEL * eased, screen.top()))
-            .constrain(false)
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                egui::Frame::new().fill(CARD).inner_margin(16.0).show(ui, |ui| {
-                    ui.set_width(PANEL - 32.0);
-                    ui.set_height(screen.height() - 32.0);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Settings").size(20.0).strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Close").clicked() {
-                                self.show_settings = false;
-                            }
-                        });
-                    });
-                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                        ui.set_width(PANEL - 44.0);
-                        self.source_settings(ui, &mut rescan);
-                        self.preset_settings(ui);
-                        self.picture_settings(ui);
-                        self.sound_settings(ui);
-
-                        heading(ui, "Display");
-                        switch(ui, "VSync (after restart)", &mut self.settings.vsync);
-                        switch(ui, "Lower settings if the GPU is too slow", &mut self.settings.auto_reduce);
-
-                        heading(ui, "Updates");
-                        switch(ui, "Check for updates at start", &mut self.settings.check_updates);
-                        ui.horizontal(|ui| {
-                            if ui.button("Check now").clicked() {
-                                self.offered = false;
-                                self.check_for_update(ctx);
-                            }
-                            let known = self.updates.lock().unwrap().release.is_some();
-                            if ui.add_enabled(known, egui::Button::new("Patch notes")).clicked() {
-                                self.show_update = true;
-                            }
-                        });
-                        let note = self.updates.lock().unwrap().note.clone();
-                        caption(ui, &format!("Version {}. {note}", update::VERSION));
-
-                        heading(ui, "Help");
-                        caption(ui, "Something wrong? Copy the log and send it to the developer.");
-                        self.copy_log_button(ui);
-                        ui.horizontal(|ui| {
-                            test = ui.button("Self-test").clicked();
-                            if ui.button("Open log folder").clicked() {
-                                let _ = std::process::Command::new("explorer").arg(install::data_dir()).spawn();
-                            }
-                        });
-                        if let Some(result) = self.test_result.lock().unwrap().as_deref() {
-                            caption(ui, result);
-                        }
-                        caption(ui, "Keys: F fullscreen, S settings, P performance, C compare, M mute.");
-                    });
-                });
-            });
-        if rescan {
-            log::info!("pressed: rescan devices");
-            self.devices = capture::devices();
-            self.inputs = audio::inputs();
-            self.audio_key.clear();
-            if let Some(engine) = &mut self.engine {
-                engine.restart_capture();
-            }
-        }
-        if test {
-            self.run_self_test(ctx);
-        }
-        if self.settings != before {
-            // Choosing an upscale or clean-up setting asks to try it again.
-            let (scale, cleanup) = (self.settings.scale, self.settings.cleanup);
-            let turned_on = (scale, cleanup) != (before.scale, before.cleanup) && (scale > 0 || cleanup > 0);
-            if turned_on && engine::upscaling_blocked() && !engine::gpu_broken() {
-                engine::retry_upscaling();
-            }
-            if self.settings.device != before.device {
-                self.settings.mode.clear();
-                if let Some(e) = &self.engine {
-                    *e.shared.modes.lock().unwrap() = Default::default();
-                }
-            }
-            self.save();
-        }
-    }
-
-    fn source_settings(&mut self, ui: &mut egui::Ui, rescan: &mut bool) {
-        heading(ui, "Source");
-        egui::ComboBox::from_id_salt("device")
-            .width(ui.available_width())
-            .selected_text(self.settings.device.clone())
-            .show_ui(ui, |ui| {
-                for d in self.devices.iter().map(String::as_str).chain([TEST_PATTERN]) {
-                    ui.selectable_value(&mut self.settings.device, d.to_string(), d);
-                }
-            });
-        let (modes, used) = self.engine.as_ref().map(|e| e.shared.modes.lock().unwrap().clone()).unwrap_or_default();
-        if !modes.is_empty() {
-            egui::ComboBox::from_id_salt("mode")
-                .width(ui.available_width())
-                .selected_text(if self.settings.mode.is_empty() { used } else { self.settings.mode.clone() })
-                .show_ui(ui, |ui| {
-                    for m in &modes {
-                        ui.selectable_value(&mut self.settings.mode, m.clone(), m);
+                    1 => {
+                        let square = Rect::from_center_size(c, vec2(10.0, 10.0));
+                        painter.rect_stroke(square, 0.0, line, egui::StrokeKind::Inside);
                     }
-                });
-        }
-        *rescan = ui.button("Rescan devices").clicked();
-    }
-
-    fn preset_settings(&mut self, ui: &mut egui::Ui) {
-        heading(ui, "Frame rate");
-        caption(ui, "What your game runs at, and what you want to see");
-        let s = &mut self.settings;
-        ui.horizontal_wrapped(|ui| {
-            for (label, thirty, multiplier) in
-                [("30 → 60", true, 2), ("30 → 90", true, 3), ("30 → 120", true, 4), ("60 → 120", false, 2), ("Lowest delay", false, 1)]
-            {
-                let chosen = s.game_30 == thirty && s.multiplier == multiplier;
-                if ui.selectable_label(chosen, label).clicked() {
-                    preset(s, thirty, multiplier);
+                    _ => {
+                        painter.line_segment([c + vec2(-5.0, 0.0), c + vec2(5.0, 0.0)], line);
+                    }
+                }
+                if response.clicked() {
+                    ctx.send_viewport_cmd(match n {
+                        0 => ViewportCommand::Close,
+                        1 if fullscreen => ViewportCommand::Fullscreen(false),
+                        1 => ViewportCommand::Maximized(!maximised),
+                        _ => ViewportCommand::Minimized(true),
+                    });
                 }
             }
-        });
-        switch(ui, "30 fps game (drop repeats)", &mut s.game_30);
-        let (game_30, multiplier) = (s.game_30, s.multiplier);
-        let refresh = self.engine.as_ref().map_or(0, |e| e.shared.refresh.load(Relaxed));
-        let output = if game_30 { 30 } else { 60 } * multiplier;
-        // A screen that is not a multiple of the frame rate shows some frames longer than others.
-        if multiplier > 1 && refresh > 0 && (refresh + 1) % output > 2 {
-            caption(ui, &format!("{output} fps does not divide evenly into your {refresh} Hz screen, so motion can judder."));
         }
-        let mode = self.engine.as_ref().map(|e| e.shared.modes.lock().unwrap().1.clone()).unwrap_or_default();
-        if game_30 && mode.contains("@ 30 fps") {
-            caption(ui, "Tip: pick a 60 fps capture mode above. At 30 fps the card can repeat or miss game frames.");
+        if fullscreen || maximised {
+            return;
         }
-    }
-
-    fn picture_settings(&mut self, ui: &mut egui::Ui) {
-        let source = self.engine.as_ref().map(|e| e.shared.stats.lock().unwrap().source).unwrap_or_default();
-        let self_screen = self.engine.as_ref().map_or(0, |e| e.shared.screen.load(Relaxed));
-        let s = &mut self.settings;
-        heading(ui, "AI upscaling (optional)");
-        let screen = self_screen;
-        if screen > 0 && source.1 > 0 && fill_screen(screen, source.1) > 0 && ui.button("Fill my screen").clicked() {
-            s.scale = fill_screen(screen, source.1);
-        }
-        let names: Vec<&str> = SCALES.iter().map(|x| x.1).collect();
-        segmented(ui, "scale", &names, &mut s.scale);
-        if source.0 > 0 {
-            let used = fit_scale(s.scale, source.0, source.1);
-            let (w, h) = scaled(used, source.0, source.1);
-            let limit = if used != s.scale { " (4K limit)" } else { "" };
-            caption(ui, &format!("{}x{}  →  {w}x{h}{limit}", source.0, source.1));
-        }
-        caption(ui, "Quality");
-        segmented(ui, "quality", &QUALITY, &mut s.quality);
-        if s.scale > 0 {
-            switch(ui, "Natural look", &mut s.natural);
-            caption(ui, "NVIDIA's model for clean sources. Turn it off for a stronger, processed look.");
-        }
-        if s.scale == 0 || (source.0 > 0 && fit_scale(s.scale, source.0, source.1) == 0) {
-            caption(ui, "Clean up at the same resolution");
-            segmented(ui, "cleanup", &CLEANUP, &mut s.cleanup);
-        }
-
-        heading(ui, "Frame generation");
-        let mut index = s.multiplier as usize - 1;
-        segmented(ui, "multiplier", &["Off", "2x", "3x", "4x"], &mut index);
-        s.multiplier = index as u32 + 1;
-        if s.multiplier > 1 {
-            caption(ui, "Quality");
-            segmented(ui, "fg_quality", &FG_QUALITY, &mut s.fg_quality);
-            switch(ui, "Generate before upscaling (lighter)", &mut s.fg_first);
-            switch(ui, "Smooth pacing", &mut s.smooth);
-            caption(ui, "Evens out frames that arrive unevenly. Adds about 17 ms of delay.");
-        }
-    }
-
-    fn sound_settings(&mut self, ui: &mut egui::Ui) {
-        heading(ui, "Sound");
-        let s = &mut self.settings;
-        let shown = match s.audio.as_str() {
-            "auto" => "Automatic (match the capture device)",
-            "none" => "None",
-            other => other,
-        }
-        .to_string();
-        egui::ComboBox::from_id_salt("audio").width(ui.available_width()).selected_text(shown).show_ui(ui, |ui| {
-            ui.selectable_value(&mut s.audio, "auto".into(), "Automatic (match the capture device)");
-            ui.selectable_value(&mut s.audio, "none".into(), "None");
-            for name in &self.inputs {
-                ui.selectable_value(&mut s.audio, name.clone(), name);
+        use egui::viewport::ResizeDirection as Dir;
+        const EDGE_WIDTH: f32 = 6.0;
+        let (l, t, r, b, e) = (full.left(), full.top(), full.right(), full.bottom(), EDGE_WIDTH);
+        let area = |x0, y0, x1, y1| Rect::from_min_max(pos2(x0, y0), pos2(x1, y1));
+        // Corners last, so they win over the sides.
+        let edges = [
+            (area(l, t, r, t + e), Dir::North, CursorIcon::ResizeNorth),
+            (area(l, b - e, r, b), Dir::South, CursorIcon::ResizeSouth),
+            (area(l, t, l + e, b), Dir::West, CursorIcon::ResizeWest),
+            (area(r - e, t, r, b), Dir::East, CursorIcon::ResizeEast),
+            (area(l, t, l + e, t + e), Dir::NorthWest, CursorIcon::ResizeNorthWest),
+            (area(r - e, t, r, t + e), Dir::NorthEast, CursorIcon::ResizeNorthEast),
+            (area(l, b - e, l + e, b), Dir::SouthWest, CursorIcon::ResizeSouthWest),
+            (area(r - e, b - e, r, b), Dir::SouthEast, CursorIcon::ResizeSouthEast),
+        ];
+        for (n, (rect, direction, cursor)) in edges.into_iter().enumerate() {
+            let response = ui.interact(rect, Id::new(("resize", n)), Sense::drag()).on_hover_and_drag_cursor(cursor);
+            if response.is_pointer_button_down_on() && ctx.input(|i| i.pointer.primary_pressed()) {
+                ctx.send_viewport_cmd(ViewportCommand::BeginResize(direction));
             }
-        });
-        ui.spacing_mut().slider_width = 156.0;
-        ui.add(egui::Slider::new(&mut s.volume, 0..=150).suffix("%").text("Volume"));
-        switch(ui, "Mute", &mut s.mute);
-        switch(ui, "Sync sound to picture automatically", &mut s.av_sync);
-        ui.add(egui::Slider::new(&mut s.audio_offset_ms, -100..=200).suffix(" ms").text("Offset"));
+        }
     }
 
     /// Runs in the background so the window stays responsive.
@@ -877,114 +1376,6 @@ impl App {
             .unwrap_or_else(|_| "Self-test crashed, see the log.".into());
             *result.lock().unwrap() = Some(text);
             ctx.request_repaint();
-        });
-    }
-
-    fn notices(&mut self, ctx: &egui::Context) {
-        let Some(engine) = &self.engine else { return };
-        let status = engine.shared.status.lock().unwrap().clone();
-        let audio_note = self.audio_note.clone();
-        let lines: Vec<&str> = [status.capture.as_str(), status.ai.as_str(), audio_note.as_str()]
-            .into_iter()
-            .filter(|l| !l.is_empty())
-            .collect();
-        if status.loading {
-            egui::Area::new(Id::new("loading")).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
-                card().show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.add(egui::Spinner::new().color(ACCENT).size(20.0));
-                        ui.add(egui::Label::new("Loading AI models").extend());
-                    });
-                });
-            });
-        }
-        let (broken, blocked) = (engine::gpu_broken(), engine::upscaling_blocked());
-        let (mut restart, mut retry) = (false, false);
-        if !lines.is_empty() {
-            egui::Area::new(Id::new("notices")).anchor(Align2::CENTER_TOP, vec2(0.0, 58.0)).show(ctx, |ui| {
-                card().show(ui, |ui| {
-                    ui.set_max_width((ctx.screen_rect().width() - 80.0).min(560.0));
-                    for line in lines {
-                        ui.label(RichText::new(line).size(13.0).color(WARN));
-                    }
-                    ui.horizontal(|ui| {
-                        self.copy_log_button(ui);
-                        if broken {
-                            restart = ui.button("Restart now").clicked();
-                        } else if blocked {
-                            retry = ui.button("Try upscaling again").clicked();
-                        }
-                    });
-                });
-            });
-        }
-        if retry {
-            engine::retry_upscaling();
-        }
-        if restart {
-            self.restart(ctx);
-        }
-    }
-
-    /// First run: ask before downloading NVIDIA's files.
-    fn setup_screen(&mut self, ctx: &egui::Context) {
-        let finished = self.download.lock().unwrap().result.clone();
-        if let Some(Ok(libs)) = &finished {
-            self.libs = Some(libs.clone());
-            self.start_engine(ctx);
-            return;
-        }
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space((ui.available_height() - 300.0).max(20.0) / 2.0);
-                ui.label(RichText::new("CaptureBoost").size(34.0).strong());
-                ui.label(RichText::new("One download before the first start").color(MUTED));
-                ui.add_space(18.0);
-                ui.set_max_width(460.0);
-                ui.label(
-                    "NVIDIA's video effects (about 420 MB) will be downloaded from pypi.nvidia.com. \
-                     NVIDIA's license terms apply; copies are saved next to the files.",
-                );
-                if install::missing_vc_runtime() {
-                    ui.add_space(8.0);
-                    ui.colored_label(WARN, "Install the Microsoft Visual C++ 2015-2022 x64 runtime first, then reopen.");
-                    ui.hyperlink("https://aka.ms/vs/17/release/vc_redist.x64.exe");
-                }
-                ui.add_space(18.0);
-                let d = self.download.lock().unwrap();
-                if d.running {
-                    let fraction = if d.total > 0 { d.done as f32 / d.total as f32 } else { 0.0 };
-                    ui.add(egui::ProgressBar::new(fraction).fill(ACCENT.gamma_multiply(0.7)).show_percentage());
-                    caption(ui, &d.step);
-                    ctx.request_repaint_after(Duration::from_millis(100));
-                    return;
-                }
-                if let Some(Err(e)) = &d.result {
-                    ui.colored_label(WARN, e);
-                }
-                let failed = matches!(d.result, Some(Err(_)));
-                drop(d);
-                if failed {
-                    self.copy_log_button(ui);
-                }
-                if ui.add(egui::Button::new(RichText::new("Download and start").size(16.0))).clicked() {
-                    *self.download.lock().unwrap() = Download { running: true, ..Default::default() };
-                    let state = self.download.clone();
-                    std::thread::spawn(move || {
-                        let progress = state.clone();
-                        let result = install::install(move |done, total, step| {
-                            let mut d = progress.lock().unwrap();
-                            (d.done, d.total, d.step) = (done, total, step.into());
-                        });
-                        if let Err(e) = &result {
-                            log::error!("install: {e:#}");
-                        }
-                        let mut d = state.lock().unwrap();
-                        d.running = false;
-                        d.result = Some(result.map_err(|e| format!("{e:#}")));
-                    });
-                }
-            });
         });
     }
 
@@ -1096,12 +1487,8 @@ fn figures(s: &engine::Stats) -> String {
     )
 }
 
-fn card() -> egui::Frame {
-    egui::Frame::new().fill(CARD).corner_radius(14.0).inner_margin(10.0).stroke(Stroke::new(1.0, LINE))
-}
-
-/// Paints the Windows title bar black so it runs into the picture. Windows 10 only gets dark mode.
-fn dark_title_bar(window: &impl raw_window_handle::HasWindowHandle) {
+/// A thin dark edge and rounded corners, as Windows draws around a window with a title bar.
+fn dark_border(window: &impl raw_window_handle::HasWindowHandle) {
     use raw_window_handle::RawWindowHandle;
     use windows::Win32::Foundation::{BOOL, COLORREF, HWND};
     use windows::Win32::Graphics::Dwm::*;
@@ -1113,9 +1500,8 @@ fn dark_title_bar(window: &impl raw_window_handle::HasWindowHandle) {
         let _ = unsafe { DwmSetWindowAttribute(hwnd, attribute, &value as *const T as *const _, std::mem::size_of::<T>() as u32) };
     }
     set(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, BOOL(1));
-    set(hwnd, DWMWA_CAPTION_COLOR, COLORREF(0));
     set(hwnd, DWMWA_BORDER_COLOR, COLORREF(0x0026_1e1c));
-    set(hwnd, DWMWA_TEXT_COLOR, COLORREF(0x00a8_a09c));
+    set(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
 }
 
 /// Refresh rate and height of the screen the window is on.
@@ -1141,7 +1527,11 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.automate(ctx);
         if self.libs.is_none() {
-            self.setup_screen(ctx);
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                let full = ui.max_rect();
+                self.setup_screen(ui, full);
+                self.window_controls(ui, full, 1.0);
+            });
             return;
         }
         if let Some(new) = self.engine.as_ref().and_then(Engine::take_frame) {
@@ -1158,24 +1548,27 @@ impl eframe::App for App {
         self.record(ctx);
         self.update_audio();
         self.keys(ctx);
+        self.updating(ctx);
 
         if ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO || i.pointer.any_down()) {
             self.last_activity = Instant::now();
         }
-        // Controls fade away while you watch.
-        let awake = self.show_settings || self.automation.screenshot.is_some() || self.last_activity.elapsed().as_secs_f32() < 2.5;
+        // Hints fade away while you watch.
+        let awake = self.last_activity.elapsed().as_secs_f32() < 2.5 || self.automation.screenshot.is_some();
         let alpha = ctx.animate_bool_with_time(Id::new("chrome"), awake, 0.25);
-        if !awake && ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
-            ctx.set_cursor_icon(egui::CursorIcon::None);
+        if !awake && !self.island.hover.open && ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
+            ctx.set_cursor_icon(CursorIcon::None);
         }
 
-        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| self.video_area(ui));
-        self.status_pill(ctx, if self.settings.show_stats { 1.0 } else { alpha });
-        self.performance(ctx);
-        self.notices(ctx);
-        self.toolbar(ctx, if self.show_settings { 0.0 } else { alpha });
-        self.settings_panel(ctx);
-        self.update_window(ctx);
+        let now = self.now();
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+            let full = ui.max_rect();
+            self.video_area(ui, full);
+            self.notices(ui, full);
+            self.window_controls(ui, full, if self.island.hover.open { 1.0 } else { alpha });
+            // Last, so it is above the title strip.
+            self.controls(ui, full, &now, alpha);
+        });
         // Keeps the figures and the fade timer moving even if no video arrives.
         ctx.request_repaint_after(Duration::from_millis(250));
     }
