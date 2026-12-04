@@ -228,9 +228,15 @@ pub struct App {
     back_at: Option<Instant>,
     /// When the controls last took a click, so the next one is not read as a double.
     used: Instant,
+    /// The warning on screen and since when, and the one that was closed.
+    warned: (String, Instant),
+    closed: String,
+    /// Whether the window was last drawn as a full screen one.
+    framed_full: bool,
     compare: bool,
     split: f32,
     last_activity: Instant,
+    pointer_at: egui::Pos2,
     started: Instant,
     checked_screen: Instant,
     last_report: Instant,
@@ -264,7 +270,7 @@ pub fn saved_vsync() -> bool {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, automation: Automation) -> App {
         theme(&cc.egui_ctx);
-        dark_border(cc);
+        window_frame(cc, false);
         let mut settings = load_settings();
         let devices = capture::devices();
         log::info!("capture devices: {devices:?}");
@@ -317,9 +323,13 @@ impl App {
             sub: None,
             back_at: None,
             used: Instant::now(),
+            warned: (String::new(), Instant::now()),
+            closed: String::new(),
+            framed_full: false,
             compare,
             split: 0.5,
             last_activity: Instant::now(),
+            pointer_at: egui::Pos2::ZERO,
             started: Instant::now(),
             checked_screen: Instant::now() - Duration::from_secs(5),
             last_report: Instant::now(),
@@ -899,7 +909,7 @@ impl App {
         let status = engine.shared.status.lock().unwrap().clone();
         let lines: Vec<&str> =
             [status.capture.as_str(), status.ai.as_str(), self.audio_note.as_str()].into_iter().filter(|l| !l.is_empty()).collect();
-        if lines.is_empty() {
+        if lines.is_empty() || lines.join("\n") == self.closed {
             return;
         }
         out.push(words(lines.join("\n"), WARN));
@@ -1161,18 +1171,41 @@ impl App {
             painter.text(pill.center(), Align2::CENTER_CENTER, "Loading AI models\u{2026}", font(13.0, false), TEXT);
             top += 44.0;
         }
+        let status_only_ai = status.capture.is_empty() && self.audio_note.is_empty();
         let lines: Vec<String> =
             [status.capture, status.ai, self.audio_note.clone()].into_iter().filter(|l| !l.is_empty()).collect();
         if lines.is_empty() {
+            self.closed.clear();
             return;
         }
         let (broken, blocked) = (engine::gpu_broken(), engine::upscaling_blocked());
+        let text = lines.join("\n");
+        if text != self.warned.0 {
+            self.warned = (text.clone(), Instant::now());
+        }
+        // A note that the app lowered a setting needs nothing from you, so it leaves by itself.
+        let only_note = !broken && !blocked && status_only_ai;
+        if text == self.closed || (only_note && self.warned.1.elapsed().as_secs() >= 8) {
+            return;
+        }
         let width = (full.width() - 48.0).min(560.0);
-        let galley = painter.layout(lines.join("\n"), font(14.0, false), WARN, width - 36.0);
+        let galley = painter.layout(text.clone(), font(14.0, false), WARN, width - 64.0);
         let card = Rect::from_min_size(pos2(centre - width / 2.0, top), vec2(width, galley.size().y + 68.0));
         let y = card.top() + galley.size().y + 22.0;
         painter.rect_filled(card, 18.0, WARN_BACK);
         painter.galley(card.left_top() + vec2(18.0, 12.0), galley, WARN);
+        let cross = Rect::from_center_size(pos2(card.right() - 24.0, card.top() + 22.0), vec2(28.0, 28.0));
+        let response = ui.interact(cross, Id::new("notice close"), Sense::click());
+        if response.hovered() {
+            painter.circle_filled(cross.center(), 14.0, Color32::from_white_alpha(28));
+        }
+        for side in [1.0, -1.0] {
+            let arm = vec2(5.0, 5.0 * side);
+            painter.line_segment([cross.center() - arm, cross.center() + arm], Stroke::new(1.6, WARN));
+        }
+        if response.clicked() {
+            self.closed = text;
+        }
         let at = |x: f32, w: f32| Rect::from_min_size(pos2(card.left() + x, y), vec2(w, 34.0));
         let copied = self.copied.is_some_and(|t| t.elapsed().as_secs() < 3);
         if pill_button(ui, "notice copy", at(18.0, 130.0), if copied { "Copied" } else { "Copy log" }, false) {
@@ -1488,7 +1521,8 @@ fn figures(s: &engine::Stats) -> String {
 }
 
 /// A thin dark edge and rounded corners, as Windows draws around a window with a title bar.
-fn dark_border(window: &impl raw_window_handle::HasWindowHandle) {
+/// Full screen has neither, or they show as a line around the picture.
+fn window_frame(window: &impl raw_window_handle::HasWindowHandle, full: bool) {
     use raw_window_handle::RawWindowHandle;
     use windows::Win32::Foundation::{BOOL, COLORREF, HWND};
     use windows::Win32::Graphics::Dwm::*;
@@ -1500,8 +1534,9 @@ fn dark_border(window: &impl raw_window_handle::HasWindowHandle) {
         let _ = unsafe { DwmSetWindowAttribute(hwnd, attribute, &value as *const T as *const _, std::mem::size_of::<T>() as u32) };
     }
     set(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, BOOL(1));
-    set(hwnd, DWMWA_BORDER_COLOR, COLORREF(0x0026_1e1c));
-    set(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
+    // 0xFFFFFFFE is DWM's "no border".
+    set(hwnd, DWMWA_BORDER_COLOR, COLORREF(if full { 0xFFFF_FFFE } else { 0x0026_1e1c }));
+    set(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, if full { DWMWCP_DONOTROUND } else { DWMWCP_ROUND });
 }
 
 /// Refresh rate and height of the screen the window is on.
@@ -1526,6 +1561,11 @@ fn screen_mode(frame: &eframe::Frame) -> Option<(u32, u32)> {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.automate(ctx);
+        let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        if fullscreen != self.framed_full {
+            self.framed_full = fullscreen;
+            window_frame(frame, fullscreen);
+        }
         if self.libs.is_none() {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
                 let full = ui.max_rect();
@@ -1550,12 +1590,22 @@ impl eframe::App for App {
         self.keys(ctx);
         self.updating(ctx);
 
-        if ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO || i.pointer.any_down()) {
+        // More than a twitch of the mouse, so a bumped desk leaves the screen clean.
+        // Measured from where it last counted, so that slow movement adds up.
+        let (pointer, down) = ctx.input(|i| (i.pointer.latest_pos(), i.pointer.any_down()));
+        let moved = pointer.is_some_and(|p| p.distance(self.pointer_at) > 3.0);
+        if let Some(p) = pointer.filter(|_| moved) {
+            self.pointer_at = p;
+        }
+        if moved || down {
             self.last_activity = Instant::now();
         }
-        // Hints fade away while you watch.
-        let awake = self.last_activity.elapsed().as_secs_f32() < 2.5 || self.automation.screenshot.is_some();
-        let alpha = ctx.animate_bool_with_time(Id::new("chrome"), awake, 0.25);
+        // Everything over the picture fades away while you watch, sooner in full screen,
+        // and at once when the pointer goes to another screen.
+        let gone = fullscreen && ctx.input(|i| !i.pointer.has_pointer());
+        let rest = if fullscreen { 1.5 } else { 2.5 };
+        let awake = (self.last_activity.elapsed().as_secs_f32() < rest && !gone) || self.automation.screenshot.is_some();
+        let alpha = ctx.animate_bool_with_time(Id::new("chrome"), awake, 0.2);
         if !awake && !self.island.hover.open && ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
             ctx.set_cursor_icon(CursorIcon::None);
         }
@@ -1565,7 +1615,7 @@ impl eframe::App for App {
             let full = ui.max_rect();
             self.video_area(ui, full);
             self.notices(ui, full);
-            self.window_controls(ui, full, if self.island.hover.open { 1.0 } else { alpha });
+            self.window_controls(ui, full, if self.island.hover.open && !fullscreen { 1.0 } else { alpha });
             // Last, so it is above the title strip.
             self.controls(ui, full, &now, alpha);
         });

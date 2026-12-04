@@ -1,7 +1,6 @@
-## What's new in 0.4.0
+## What's new in 0.4.1
 
-- **New look: an island of controls** at the top of the picture. Point at it and it drops down; move away and it goes. `Esc`, `S` or right-click also open it.
-- The window has its own minimise, maximise and close buttons, so the picture reaches every edge.
-- Fixed a frame rate drop with 30 fps games when the picture barely moved (not yet confirmed on a real console).
-- Arrow keys and Enter no longer move through the controls; use the mouse.
-- Other frame rates are under Frame rate > More rates; upscale quality and similar are under Picture > More > Fine tuning.
+- Full screen no longer shows a thin line and rounded corners around the edge.
+- In full screen the window buttons and the fps pill hide after 1.5 seconds without mouse movement, and come back when you move it.
+- The island closes much quicker when you move off it.
+- Warnings have a close button. Notes that a setting was lowered also disappear after 8 seconds.

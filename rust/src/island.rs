@@ -10,11 +10,10 @@ const PAD: f32 = 12.0;
 const HEAD: f32 = 58.0;
 const ROW_H: f32 = 46.0;
 const BIG_H: f32 = 84.0;
-/// While open, the pointer may be anywhere in at least this height, so a view that
-/// gets shorter never leaves it stranded outside.
-const REACH: f32 = 312.0;
+/// How far outside the open island the pointer still counts as on it.
+const EDGE_ROOM: f32 = 12.0;
 const OPEN_AFTER: f64 = 0.07;
-const CLOSE_AFTER: f64 = 0.55;
+const CLOSE_AFTER: f64 = 0.18;
 
 pub enum Block<C> {
     /// Big squares side by side.
@@ -160,7 +159,8 @@ pub struct Island<C> {
     scroll: f32,
     /// The chosen row has yet to be scrolled into sight.
     reveal: bool,
-    /// The tallest it has been since it opened.
+    /// Height the pointer may be in. Kept from a taller view until the pointer is back on
+    /// the island, so a view that gets shorter does not leave it stranded outside.
     tall: f32,
     /// Where it was drawn this frame.
     pub rect: Rect,
@@ -208,7 +208,8 @@ impl<C: Clone> Island<C> {
         // Hover, from where the pointer is rather than what is drawn under it.
         let centre = full.center().x;
         let reach = if self.hover.open {
-            Rect::from_min_size(pos2(centre - WIDTH / 2.0, full.top()), vec2(WIDTH, TOP + self.tall.max(REACH)))
+            let height = TOP + self.tall.max(self.rect.height()) + EDGE_ROOM;
+            Rect::from_min_size(pos2(centre - WIDTH / 2.0 - EDGE_ROOM, full.top()), vec2(WIDTH + 2.0 * EDGE_ROOM, height))
         } else {
             Rect::from_min_size(pos2(centre - REST.x / 2.0, full.top() + TOP), REST)
         };
@@ -235,12 +236,19 @@ impl<C: Clone> Island<C> {
         let body: f32 = heights(ui.painter(), &self.now.blocks, inside).iter().map(|h| h + 4.0).sum::<f32>() - 4.0;
         let most = (full.height() - 2.0 * TOP).max(HEAD + ROW_H);
         let target = if open { vec2(WIDTH, (HEAD + body.max(0.0) + PAD).min(most)) } else { REST };
-        self.tall = if open { self.tall.max(target.y) } else { 0.0 };
+        let on_it = Rect::from_min_size(pos2(centre - WIDTH / 2.0, full.top()), vec2(WIDTH, TOP + target.y + EDGE_ROOM));
+        self.tall = match (open, pointer.is_some_and(|p| on_it.contains(p))) {
+            (false, _) => 0.0,
+            (true, true) => target.y,
+            (true, false) => self.tall.max(self.rect.height()),
+        };
         let first = dt <= 0.0 || dt > 0.5;
         if first {
             (self.width.at, self.height.at) = (target.x, target.y);
         }
-        let moving = self.width.step(target.x, dt) | self.height.step(target.y, dt);
+        // Leaving is quicker than arriving.
+        let pace = if open { dt } else { dt * 1.5 };
+        let moving = self.width.step(target.x, pace) | self.height.step(target.y, pace);
         let size = vec2(self.width.at, self.height.at);
         self.rect = Rect::from_min_size(pos2(centre - size.x / 2.0, full.top() + TOP), size);
         let age = (now - self.changed) as f32;
@@ -583,13 +591,13 @@ mod tests {
         h.update(true, false, 1.1);
         assert!(h.open);
         assert!(h.update(false, false, 2.0).is_some());
-        h.update(false, false, 2.3);
+        h.update(false, false, 2.1);
         assert!(h.open);
-        h.update(true, false, 2.4);
-        h.update(false, false, 2.5);
-        h.update(false, false, 2.9);
+        h.update(true, false, 2.12);
+        h.update(false, false, 2.2);
+        h.update(false, false, 2.3);
         assert!(h.open, "coming back starts the wait again");
-        h.update(false, false, 3.1);
+        h.update(false, false, 2.4);
         assert!(!h.open);
     }
 
@@ -613,13 +621,15 @@ mod tests {
         ctx: egui::Context,
         island: Island<u8>,
         time: f64,
+        /// Rows under the tiles, to make the view taller or shorter.
+        rows: usize,
     }
 
     impl Rig {
         fn new() -> Rig {
             let ctx = egui::Context::default();
             theme(&ctx);
-            Rig { ctx, island: Island::default(), time: 0.0 }
+            Rig { ctx, island: Island::default(), time: 0.0, rows: 0 }
         }
 
         fn frame(&mut self, events: Vec<egui::Event>) -> Vec<Event<u8>> {
@@ -630,14 +640,16 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let (island, mut out) = (&mut self.island, Vec::new());
+            let (island, rows, mut out) = (&mut self.island, self.rows, Vec::new());
             let _ = self.ctx.run(input, |ctx| {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
                     let tile = |cmd| Tile::Press { label: "a".into(), value: "b".into(), width: 0.0, cmd };
                     let content = Content {
-                        key: 0,
+                        key: rows as u32,
                         head: Head::Home { figures: "x".into(), tab: 0 },
-                        blocks: vec![Block::Tiles(vec![tile(1), tile(2)])],
+                        blocks: std::iter::once(Block::Tiles(vec![tile(1), tile(2)]))
+                            .chain((0..rows).map(|_| Block::Stat { label: "a".into(), value: "b".into() }))
+                            .collect(),
                         rest: "x".into(),
                         idle_alpha: 0.0,
                     };
@@ -685,12 +697,15 @@ mod tests {
         assert!(matches!(rig.click(left + 380.0, top + HEAD + 40.0)[..], [Event::Cmd(2)]));
         // The third of the four section icons.
         assert!(matches!(rig.click(left + WIDTH - 14.0 - 2.0 * 42.0 + 20.0, top + 28.0)[..], [Event::Tab(2)]));
-        // Below a short view is still within reach.
-        rig.move_to(640.0, top + REACH - 10.0);
+        // Just past the edge still counts; further off it goes at once.
+        let bottom = rig.island.rect.bottom();
+        rig.move_to(640.0, bottom + 6.0);
         rig.wait(1.0);
         assert!(rig.island.hover.open);
-        rig.move_to(640.0, 600.0);
-        rig.wait(1.5);
+        rig.move_to(640.0, bottom + 40.0);
+        rig.wait(0.4);
+        assert!(!rig.island.hover.open);
+        rig.wait(1.0);
         assert!(!rig.island.hover.open);
         assert!((rig.island.rect.width() - REST.x).abs() < 1.0);
     }
@@ -708,6 +723,27 @@ mod tests {
         h.update(true, false, 2.2);
         h.update(true, false, 2.3);
         assert!(h.open);
+    }
+
+    #[test]
+    fn a_view_getting_shorter_does_not_close_it_under_the_pointer() {
+        let mut rig = Rig::new();
+        rig.rows = 5;
+        rig.wait(0.1);
+        rig.move_to(640.0, 34.0);
+        rig.wait(1.0);
+        let low = rig.island.rect.bottom() - 20.0;
+        rig.move_to(640.0, low);
+        rig.wait(0.2);
+        rig.rows = 0;
+        rig.wait(1.5);
+        assert!(rig.island.hover.open);
+        // Once back on it, the old height no longer counts.
+        rig.move_to(640.0, 60.0);
+        rig.wait(0.2);
+        rig.move_to(640.0, low);
+        rig.wait(0.6);
+        assert!(!rig.island.hover.open);
     }
 
     #[test]
