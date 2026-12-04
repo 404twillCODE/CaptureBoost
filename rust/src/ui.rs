@@ -374,9 +374,9 @@ impl App {
         if self.hitched.elapsed().as_secs() >= 10 {
             self.hitched = Instant::now();
             let h = std::mem::take(&mut engine.shared.stats.lock().unwrap().hitches);
-            if h.late_input + h.late_output + h.repeated + h.raw_late + h.quiet > 0 {
+            if h.late_input + h.late_output + h.repeated + h.raw_late + h.quiet + h.unready + h.undrawn + h.unseen > 0 {
                 log::info!(
-                    "stutter, last 10 s: {} late captured frames (worst {:.0} ms), {} late shown frames (worst {:.0} ms), {} captured frames identical to the one before; from the device: {} frames, {} late, pictures sent once/twice/3+ times: {}/{}/{}, {} taken on small movement",
+                    "stutter, last 10 s: {} late captured frames (worst {:.0} ms), {} late shown frames (worst {:.0} ms), {} captured frames identical to the one before; from the device: {} frames, {} late, pictures sent once/twice/3+ times: {}/{}/{}, {} taken on small movement; {} not ready in time (worst {:.0} ms over), {} drawn late (worst {:.0} ms over), {} never drawn",
                     h.late_input,
                     h.worst_input,
                     h.late_output,
@@ -387,7 +387,12 @@ impl App {
                     h.runs[0],
                     h.runs[1],
                     h.runs[2],
-                    h.quiet
+                    h.quiet,
+                    h.unready,
+                    h.worst_unready,
+                    h.undrawn,
+                    h.worst_undrawn,
+                    h.unseen
                 );
             }
         }
@@ -821,6 +826,8 @@ impl App {
             caption(ui, "Quality");
             segmented(ui, "fg_quality", &FG_QUALITY, &mut s.fg_quality);
             switch(ui, "Generate before upscaling (lighter)", &mut s.fg_first);
+            switch(ui, "Smooth pacing", &mut s.smooth);
+            caption(ui, "Evens out frames that arrive unevenly. Adds about 17 ms of delay.");
         }
     }
 

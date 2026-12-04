@@ -35,6 +35,8 @@ pub struct Settings {
     pub game_30: bool,
     /// Upscale with NVIDIA's model for clean sources, which repaints less than the usual one.
     pub natural: bool,
+    /// Show frames on an even beat, one signal frame later, to hide uneven delivery.
+    pub smooth: bool,
 }
 
 impl Default for Settings {
@@ -59,6 +61,7 @@ impl Default for Settings {
             check_updates: true,
             game_30: false,
             natural: true,
+            smooth: true,
         }
     }
 }
@@ -142,6 +145,8 @@ fn moved(a: &[u8], b: &[u8]) -> bool {
 pub struct Repeats {
     sample: Vec<u8>,
     taken: Option<f64>,
+    /// The picture before was held a signal frame too long, so the next may follow at once.
+    owed: bool,
     /// The last frame was passed on for being overdue, although it did differ from the one
     /// before: a change too small to count as movement.
     pub quiet: bool,
@@ -154,9 +159,12 @@ impl Repeats {
         let since = self.taken.map_or(f64::MAX, |t| time - t);
         let moved = moved(&sample, &self.sample);
         // A game frame lasts two periods. The margins allow for uneven arrival.
-        let new = (moved && since > 1.3 * period) || since > 2.5 * period;
+        let soonest = if self.owed { 0.5 } else { 1.3 };
+        let new = (moved && since > soonest * period) || since > 2.5 * period;
         self.quiet = new && !moved && sample != self.sample;
         if new {
+            // Three signal frames for one picture: the next one is usually only sent once.
+            self.owed = moved && since > 2.5 * period && since < 4.0 * period;
             (self.sample, self.taken) = (sample, Some(time));
         }
         new
@@ -194,6 +202,9 @@ impl Cadence {
 /// Smooths frame arrival times, which jitter with USB and scheduling. Times are seconds.
 pub struct SourceClock {
     pub period: f64,
+    /// How much further than usual a stamp may trail its arrival, so that a late frame keeps
+    /// its place on the even beat. The playback delay has to allow for it.
+    pub slack: f64,
     t: Option<f64>,
     last: f64,
     gaps: VecDeque<f64>,
@@ -201,7 +212,7 @@ pub struct SourceClock {
 
 impl SourceClock {
     pub fn new(period: f64) -> Self {
-        SourceClock { period, t: None, last: 0.0, gaps: VecDeque::new() }
+        SourceClock { period, slack: 0.0, t: None, last: 0.0, gaps: VecDeque::new() }
     }
 
     pub fn tick(&mut self, arrival: f64) -> f64 {
@@ -231,9 +242,12 @@ impl SourceClock {
             if error.abs() < 0.2 * self.period {
                 self.period += 0.002 * error;
             }
+            // With slack, no further than the playback delay allows for, or it could not be
+            // shown on time.
+            let behind = if self.slack > 0.0 { self.slack + 0.002 } else { MAX_LAG };
             // Smoothing is for jitter only. Left to itself the stamp would trail a slower
             // source, or run ahead of a faster one, by tens of milliseconds.
-            (expected + 0.05 * error).clamp(arrival - MAX_LAG, arrival + MAX_LAG)
+            (expected + 0.05 * error).clamp(arrival - behind, arrival + MAX_LAG)
         };
         self.t = Some(now);
         now
@@ -399,14 +413,58 @@ mod tests {
         assert!(r.is_new(&faint, 3.0 * p, p) && r.quiet);
     }
 
-    /// Records how the filter behaves today, so a later change to it is deliberate.
     #[test]
-    fn after_one_odd_frame_new_pictures_are_taken_on_their_second_copy() {
+    fn a_picture_following_a_long_one_is_taken_at_once() {
         let p = 1.0 / 60.0;
         let mut r = Repeats::default();
         let pictures = [1, 1, 1, 2, 3, 3, 4, 4];
         let taken: Vec<usize> = (0..8).filter(|&i| r.is_new(&vec![pictures[i] * 40; 40_000], i as f64 * p, p)).collect();
-        assert_eq!(taken, vec![0, 3, 5, 7]);
+        assert_eq!(taken, vec![0, 3, 4, 6]);
+    }
+
+    /// As both users' logs show it: some pictures are sent three times and the next once, or
+    /// the other way round, while the game itself runs evenly.
+    #[test]
+    fn uneven_delivery_comes_out_on_an_even_beat() {
+        let p = 1.0 / 60.0;
+        let (mut r, mut c) = (Repeats::default(), SourceClock::new(2.0 * p));
+        c.slack = p;
+        let runs = (0..300).map(|i| match i % 40 {
+            10 | 31 => 3,
+            11 | 30 => 1,
+            _ => 2,
+        });
+        let (mut slot, mut stamps, mut worst_late) = (0, Vec::new(), 0.0f64);
+        for (picture, run) in runs.enumerate() {
+            for _ in 0..run {
+                let time = slot as f64 * p;
+                if r.is_new(&vec![(picture % 6 * 40) as u8; 40_000], time, p) {
+                    let stamp = c.tick(time);
+                    worst_late = worst_late.max(time - stamp);
+                    stamps.push(stamp);
+                }
+                slot += 1;
+            }
+        }
+        assert_eq!(stamps.len(), 300);
+        let uneven = stamps.windows(2).map(|w| (w[1] - w[0] - 2.0 * p).abs()).fold(0.0, f64::max);
+        assert!(uneven < 0.002, "a gap was off by {:.1} ms", uneven * 1000.0);
+        assert!(worst_late < p + 0.003, "a frame came {:.1} ms after its place", worst_late * 1000.0);
+    }
+
+    #[test]
+    fn with_slack_a_slow_stretch_stays_within_what_the_delay_covers() {
+        let p = 1.0 / 30.0;
+        let mut c = SourceClock::new(p);
+        c.slack = p / 2.0;
+        let (mut t, mut worst) = (0.0, 0.0f64);
+        for (gap, frames) in [(p, 60), (0.05, 600), (p, 60)] {
+            for _ in 0..frames {
+                t += gap;
+                worst = worst.max(t - c.tick(t));
+            }
+        }
+        assert!(worst < c.slack + 0.0021, "stamps fell {:.0} ms behind", worst * 1000.0);
     }
 
     #[test]

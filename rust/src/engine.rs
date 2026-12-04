@@ -135,6 +135,14 @@ pub struct Hitches {
     pub runs: [u32; 3],
     /// Passed on for being overdue although it differed: movement too small to notice.
     pub quiet: u32,
+    /// Pictures the AI finished after they were due, and the most it was by, in milliseconds.
+    pub unready: u32,
+    pub worst_unready: f64,
+    /// Pictures the window took over 8 ms after they were due, and the most it was by.
+    pub undrawn: u32,
+    pub worst_undrawn: f64,
+    /// Pictures replaced by the next before the window ever took them.
+    pub unseen: u32,
 }
 
 #[derive(Default)]
@@ -169,6 +177,9 @@ struct Raw {
     picture: Arc<Picture>,
     stamp: f64,
     period: f64,
+    /// The clock's slack, and when the frame was handed on.
+    slack: f64,
+    published: f64,
     arrived: Instant,
 }
 
@@ -211,7 +222,7 @@ impl Shared {
                 stats.input_gap.push(gap);
             }
         }
-        let raw = Raw { picture: Arc::new(picture), stamp, period: clock.period, arrived };
+        let raw = Raw { picture: Arc::new(picture), stamp, period: clock.period, slack: clock.slack, published: now, arrived };
         let replaced = self.latest.0.lock().unwrap().replace(raw).is_some();
         if replaced {
             self.stats.lock().unwrap().skipped_input += 1;
@@ -224,7 +235,7 @@ impl Shared {
         {
             let mut queue = self.queue.0.lock().unwrap();
             queue.extend(frames);
-            while queue.len() > 12 {
+            while queue.len() > 16 {
                 queue.pop_front();
                 dropped += 1;
             }
@@ -295,6 +306,11 @@ impl Engine {
             stats.output_gap.push(gap);
         }
         stats.delay.push((now - frame.stamp) * 1000.0);
+        let waited = (now - frame.due) * 1000.0;
+        if waited > 8.0 && waited < 1000.0 {
+            stats.hitches.undrawn += 1;
+            stats.hitches.worst_undrawn = stats.hitches.worst_undrawn.max(waited);
+        }
         Some(frame)
     }
 
@@ -374,7 +390,10 @@ fn capture_thread(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
             if std::mem::take(&mut first) {
                 set(String::new());
             }
-            let thirty = shared.settings.lock().unwrap().game_30;
+            let (thirty, multiplier, smooth, vsync) = {
+                let s = shared.settings.lock().unwrap();
+                (s.game_30, s.multiplier, s.smooth, s.vsync)
+            };
             // How many signal frames make one 30 fps game frame.
             let every = if thirty { (1.0 / signal.get() / 30.0).round().max(1.0) } else { 1.0 };
             if (every > 1.0) != halved {
@@ -401,6 +420,12 @@ fn capture_thread(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
                 shared.stats.lock().unwrap().hitches.repeated += 1;
             }
             previous = sample;
+            // One signal frame: the most a picture is late when the one before was held too long.
+            // Not without frame generation, including when the screen is too slow to allow it.
+            let refresh = shared.refresh.load(Relaxed) as f64;
+            let capped = vsync && refresh > 0.0 && refresh * signal.get() * every < 1.9;
+            let even = smooth && multiplier > 1 && !capped;
+            clock.borrow_mut().slack = if even { signal.get().min(1.0 / 60.0) } else { 0.0 };
             shared.publish(Picture::new(rgba, width, height), &mut clock.borrow_mut(), arrived);
         });
         drop(owner);
@@ -466,7 +491,8 @@ fn pace(shared: Arc<Shared>) {
         if let Some(frame) = chosen {
             drop(queue);
             shared.stats.lock().unwrap().skipped_output += dropped;
-            *shared.ready.lock().unwrap() = Some(frame);
+            let unseen = shared.ready.lock().unwrap().replace(frame).is_some();
+            shared.stats.lock().unwrap().hitches.unseen += unseen as u32;
             (shared.wake)();
             continue;
         }
@@ -730,7 +756,7 @@ fn process(shared: Arc<Shared>) {
             }
             slot.take()
         };
-        let Some(Raw { picture, stamp, period, arrived }) = raw else { continue };
+        let Some(Raw { picture, stamp, period, slack, published, arrived }) = raw else { continue };
         let user = shared.settings.lock().unwrap().clone();
         let (w, h) = (picture.width, picture.height);
         let blocked = upscaling_blocked();
@@ -783,7 +809,10 @@ fn process(shared: Arc<Shared>) {
         let wanted = (s.ai_key(), w, h, blocked);
         let loading = key != Some(wanted);
         // The playback delay is chosen from earlier frames, before this one is ready.
-        let wait = delay.value();
+        // With slack the stamp is the frame's place on the even beat, so the work is timed from
+        // when the frame came, and the slack is added on top for those that come late.
+        let from = if slack > 0.0 { published } else { stamp };
+        let wait = delay.value() + slack;
         let mut needed = 0.0f64;
         let mut size = (w, h);
         let result = (|| -> Result<f64> {
@@ -798,7 +827,15 @@ fn process(shared: Arc<Shared>) {
             let started = Instant::now();
             p.process(&picture, multiplier, |out, i, count| {
                 let offset = i as f64 * period / count as f64;
-                needed = needed.max(shared.now() - stamp - offset);
+                let now = shared.now();
+                needed = needed.max(now - from - offset);
+                let over = (now - (stamp + wait + offset)) * 1000.0;
+                // Before the first measurements there is no delay to be late against.
+                if !loading && wait > slack && over > 1.0 {
+                    let hitches = &mut shared.stats.lock().unwrap().hitches;
+                    hitches.unready += 1;
+                    hitches.worst_unready = hitches.worst_unready.max(over);
+                }
                 size = (out.width, out.height);
                 // Load time would distort the timing, so that frame is not shown.
                 if !loading {
