@@ -1,6 +1,3 @@
-## What's new in 0.4.2
+## What's new in 0.4.3
 
-This version does not claim to lower the delay. It measures it better, so the next change can aim at the right part.
-
-- The log's figures line now shows the delay for real (not generated) pictures, how long the app holds them, and how old each picture is when the card's driver hands it over (if the driver says).
-- The capture and pacing threads now ask Windows for media-playback priority.
+Goes back to the 0.4.1 app, under a newer number so the updater offers it. It undoes 0.4.2's extra timing figures and thread priority change, after frame generation was reported crashing on one PC. It is not yet confirmed that 0.4.2 caused that.

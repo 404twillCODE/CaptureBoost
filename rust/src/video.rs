@@ -65,7 +65,7 @@ pub struct Video {
     processed: Texture,
     original: Texture,
     /// Milliseconds from capture to drawing, for frames not yet reported.
-    pub drawn: Vec<(f64, bool)>,
+    pub drawn: Vec<f64>,
 }
 
 impl Video {
@@ -109,7 +109,7 @@ impl Video {
             self.processed.upload(gl, &frame.picture);
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
             if new && self.drawn.len() < 240 {
-                self.drawn.push((frame.arrived.elapsed().as_secs_f64() * 1000.0, frame.real));
+                self.drawn.push(frame.arrived.elapsed().as_secs_f64() * 1000.0);
             }
             if let Some(split) = split {
                 self.original.upload(gl, &frame.original);

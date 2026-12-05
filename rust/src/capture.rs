@@ -156,7 +156,7 @@ pub fn run(
     mode: &str,
     listed: impl FnOnce(&[Mode]),
     stopped: impl Fn() -> bool,
-    mut frame: impl FnMut(Vec<u8>, u32, u32, std::time::Instant, Option<f64>),
+    mut frame: impl FnMut(Vec<u8>, u32, u32, std::time::Instant),
 ) -> Result<()> {
     let opened = open(device)?;
     let reader = &opened.reader;
@@ -197,13 +197,6 @@ pub fn run(
             }
             let Some(sample) = sample else { continue };
             let arrived = std::time::Instant::now();
-            // How old the picture already is, by the time the driver put on it. For the log.
-            let age = sample
-                .GetUINT64(&MFSampleExtension_DeviceTimestamp)
-                .ok()
-                .and_then(|t| i64::try_from(t).ok())
-                .map(|t| (MFGetSystemTime() - t) as f64 / 10_000.0)
-                .filter(|ms| (0.0..1000.0).contains(ms));
             let buffer = sample.ConvertToContiguousBuffer()?;
             let mut data = std::ptr::null_mut();
             let mut length = 0;
@@ -219,7 +212,7 @@ pub fn run(
             buffer.Unlock()?;
             if complete {
                 short = 0;
-                frame(rgba, width, height, arrived, age);
+                frame(rgba, width, height, arrived);
             } else {
                 short += 1;
                 if short > 120 {

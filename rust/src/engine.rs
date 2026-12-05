@@ -86,8 +86,6 @@ pub struct Frame {
     still: bool,
     /// When the capture device handed over the source frame.
     pub arrived: Instant,
-    /// The captured picture itself, not one generated in between.
-    pub real: bool,
 }
 
 #[derive(Default)]
@@ -160,12 +158,6 @@ pub struct Stats {
     pub delay: Series,
     /// Device hand-over to the picture being drawn.
     pub total: Series,
-    /// The same for captured pictures only, without the generated ones.
-    pub real: Series,
-    /// The picture's age when the device handed it over, if the driver says.
-    pub age: Series,
-    /// The playback delay and the smoothing slack in use.
-    pub hold: (f64, f64),
     /// Converting the captured frame.
     pub convert: Series,
     pub skipped_input: u64,
@@ -295,13 +287,10 @@ impl Engine {
         }
     }
 
-    pub fn drawn(&self, frames: impl IntoIterator<Item = (f64, bool)>) {
+    pub fn drawn(&self, milliseconds: impl IntoIterator<Item = f64>) {
         let mut stats = self.shared.stats.lock().unwrap();
-        for (milliseconds, real) in frames {
-            stats.total.push(milliseconds);
-            if real {
-                stats.real.push(milliseconds);
-            }
+        for v in milliseconds {
+            stats.total.push(v);
         }
     }
 
@@ -362,28 +351,7 @@ impl Drop for Engine {
     }
 }
 
-/// Asks Windows to run this thread promptly even while a game or browser is busy, as it
-/// does for media playback, until the value returned is dropped. Without it nothing breaks.
-/// Not for the AI thread: it spins while the GPU works.
-fn prompt_thread() -> Option<Prompt> {
-    use windows::Win32::System::Threading::AvSetMmThreadCharacteristicsW;
-    let mut task = 0;
-    unsafe { AvSetMmThreadCharacteristicsW(windows::core::w!("Playback"), &mut task) }
-        .map_err(|e| log::warn!("thread priority: {e}"))
-        .ok()
-        .map(Prompt)
-}
-
-struct Prompt(windows::Win32::Foundation::HANDLE);
-
-impl Drop for Prompt {
-    fn drop(&mut self) {
-        let _ = unsafe { windows::Win32::System::Threading::AvRevertMmThreadCharacteristics(self.0) };
-    }
-}
-
 fn capture_thread(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
-    let _prompt = prompt_thread();
     let set = |text: String| shared.status.lock().unwrap().capture = text;
     let (device, mode) = {
         let s = shared.settings.lock().unwrap();
@@ -421,10 +389,7 @@ fn capture_thread(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
                 (modes.iter().map(|m| m.label.clone()).collect(), used.map(|m| m.label.clone()).unwrap_or_default());
         };
         let stopped = || stop.load(Relaxed);
-        let result = capture::run(&device, &mode, listed, stopped, |rgba, width, height, arrived, age| {
-            if let Some(age) = age {
-                shared.stats.lock().unwrap().age.push(age);
-            }
+        let result = capture::run(&device, &mode, listed, stopped, |rgba, width, height, arrived| {
             if std::mem::take(&mut first) {
                 set(String::new());
             }
@@ -517,7 +482,6 @@ fn test_pattern(shared: &Shared, stop: &AtomicBool) {
 
 /// Moves each queued frame to `ready` at its due time and wakes the window.
 fn pace(shared: Arc<Shared>) {
-    let _prompt = prompt_thread();
     let (lock, signal) = &shared.queue;
     while !shared.quit.load(Relaxed) {
         let mut queue = lock.lock().unwrap();
@@ -814,9 +778,8 @@ fn process(shared: Arc<Shared>) {
             {
                 let mut stats = shared.stats.lock().unwrap();
                 (stats.source, stats.output) = ((w, h), (w, h));
-                stats.hold = (0.0, 0.0);
             }
-            shared.enqueue([Frame { picture: picture.clone(), original: picture.clone(), stamp, due: stamp, still, arrived, real: true }]);
+            shared.enqueue([Frame { picture: picture.clone(), original: picture.clone(), stamp, due: stamp, still, arrived }]);
         };
         let rt = match &runtime {
             Ok(rt) => rt,
@@ -854,7 +817,6 @@ fn process(shared: Arc<Shared>) {
         // when the frame came, and the slack is added on top for those that come late.
         let from = if slack > 0.0 { published } else { stamp };
         let wait = delay.value() + slack;
-        shared.stats.lock().unwrap().hold = (delay.value() * 1000.0, slack * 1000.0);
         let mut needed = 0.0f64;
         let mut size = (w, h);
         let result = (|| -> Result<f64> {
@@ -882,7 +844,7 @@ fn process(shared: Arc<Shared>) {
                 // Load time would distort the timing, so that frame is not shown.
                 if !loading {
                     let original = picture.clone();
-                    shared.enqueue([Frame { picture: out, original, stamp, due: stamp + wait + offset, still, arrived, real: i + 1 == count }]);
+                    shared.enqueue([Frame { picture: out, original, stamp, due: stamp + wait + offset, still, arrived }]);
                 }
             })?;
             Ok(started.elapsed().as_secs_f64())
